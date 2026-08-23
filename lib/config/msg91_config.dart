@@ -5,8 +5,8 @@
 /// place it here, but move it to `services/msg91_service.dart`'s edge-function
 /// path before going to production.
 class Msg91Config {
-  static const String authKey = '562549AE9aSeIOVq6a86cc5eP1';
-  static const String templateId = '6a86cbffbe5f108ef70feb73';
+  static const String authKey = '404117AQvUYpgj64e33a96P1';
+  static const String templateId = '64e3441ad6fc05126946fb23';
 
   static const String senderId = 'SUPLIB';
   static const int otpLength = 4;
@@ -29,6 +29,16 @@ class Msg91Config {
   static const bool enableTestBypass = true;
   static const String testPhone = '9999999999';
   static const String testOtp = '1234';
+
+  /// Whether the login screen PRINTS those test details on itself.
+  ///
+  /// Keep this false in anything a real user can install: showing the number
+  /// and OTP on the first screen hands anyone a way in. Flip it to true only
+  /// in an internal build if you want the tap-to-fill shortcut back.
+  ///
+  /// This only controls the hint. [enableTestBypass] is what actually decides
+  /// whether the test number still works.
+  static const bool showTestHint = false;
 
   /// If you deploy the send/verify OTP as a Supabase Edge Function, put its URL
   /// here and MSG91Service will call that instead of hitting MSG91 directly.

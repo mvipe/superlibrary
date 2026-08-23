@@ -5,12 +5,28 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../theme/app_colors.dart';
 import '../../services/msg91_service.dart';
 import '../../services/supabase_service.dart';
+import '../../services/member_auth_service.dart';
 import '../main_shell.dart';
+import '../member/member_shell.dart';
 import '../onboarding/onboarding_screen.dart';
 
 class OtpScreen extends StatefulWidget {
   final String phone;
-  const OtpScreen({super.key, required this.phone});
+
+  /// Non-null when the person ticked "I am a member" on the login screen.
+  /// The pair was already validated there, so [memberLookup] is the member
+  /// this OTP belongs to.
+  final String? memberCode;
+  final MemberLookup? memberLookup;
+
+  const OtpScreen({
+    super.key,
+    required this.phone,
+    this.memberCode,
+    this.memberLookup,
+  });
+
+  bool get isMember => memberCode != null && memberLookup != null;
 
   @override
   State<OtpScreen> createState() => _OtpScreenState();
@@ -51,6 +67,23 @@ class _OtpScreenState extends State<OtpScreen> {
     if (!mounted) return;
     if (ok) {
       try {
+        if (widget.isMember) {
+          // ---- member sign-in ------------------------------------------
+          await MemberAuthService.instance.signInWithVerifiedPhone(
+            phone: widget.phone,
+            memberCode: widget.memberCode!,
+            found: widget.memberLookup!,
+          );
+          if (!mounted) return;
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(builder: (_) => const MemberShell()),
+            (_) => false,
+          );
+          return;
+        }
+
+        // ---- library owner / manager sign-in ---------------------------
         await SupabaseService.instance.signInWithVerifiedPhone(widget.phone);
         await SupabaseService.instance.loadLibraries();
         final lib = SupabaseService.instance.library;
@@ -117,6 +150,16 @@ class _OtpScreenState extends State<OtpScreen> {
                         style: GoogleFonts.lexend(
                             fontWeight: FontWeight.w700,
                             color: AppColors.ink)),
+                    if (widget.isMember) ...[
+                      const TextSpan(text: '\nSigning in as '),
+                      TextSpan(
+                          text: widget.memberLookup!.memberName,
+                          style: GoogleFonts.lexend(
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink)),
+                      TextSpan(
+                          text: ' • ${widget.memberLookup!.libraryName}'),
+                    ],
                   ],
                 ),
               ),

@@ -7,6 +7,7 @@ import '../../models/models.dart';
 import '../../data/repo.dart';
 import '../../services/supabase_service.dart';
 import '../../widgets/common.dart';
+import '../../widgets/slider_banner.dart';
 import '../payments/payments_screen.dart';
 import '../attendance/attendance_screen.dart';
 import '../members/members_screen.dart';
@@ -22,7 +23,6 @@ import '../reports/collection_report_screen.dart';
 import '../master/master_screen.dart';
 import '../shift/shift_screen.dart';
 import '../loans/loans_screen.dart';
-import '../notifications/notifications_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   final VoidCallback onMenu;
@@ -96,6 +96,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 padding: const EdgeInsets.fromLTRB(18, 8, 18, 100),
                 children: [
                   _topBar(context),
+                  const SizedBox(height: 14),
+                  // The library's own banner, managed under Manage Slider.
+                  const SliderBanner(),
                   const SizedBox(height: 18),
                   _greeting(lib),
                   const SizedBox(height: 18),
@@ -172,15 +175,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ),
         const SizedBox(width: 12),
-        InkWell(
-          borderRadius: BorderRadius.circular(AppColors.rMd),
-          onTap: () => Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const NotificationsScreen())),
-          child: const Padding(
-            padding: EdgeInsets.all(4),
-            child: Icon(Icons.notifications_none_rounded, size: 26),
-          ),
-        ),
+        const Icon(Icons.notifications_none_rounded, size: 26),
       ],
     );
   }

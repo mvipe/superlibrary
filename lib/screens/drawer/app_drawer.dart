@@ -8,6 +8,11 @@ import '../members/members_screen.dart';
 import '../books/books_screen.dart';
 import '../payments/payments_screen.dart';
 import '../attendance/attendance_screen.dart';
+import '../library_qr/library_qr_screen.dart';
+import '../today/today_screen.dart';
+import '../floor/floor_screen.dart';
+import '../slides/manage_slider_screen.dart';
+import '../requests/member_requests_screen.dart';
 import '../issue_return/issue_return_screen.dart';
 import '../reports/reports_screen.dart';
 import '../reports/collection_report_screen.dart';
@@ -50,6 +55,9 @@ class AppDrawer extends StatelessWidget {
                   _tile(Icons.auto_awesome_rounded, 'AI Assistant',
                       badge: 'NEW',
                       onTap: () => _go(context, const AiAssistantScreen())),
+                  _tile(Icons.today_rounded, 'Today',
+                      badge: 'NEW',
+                      onTap: () => _go(context, const TodayScreen())),
                   _tile(Icons.groups_rounded, 'Member Management',
                       onTap: () => _go(context, const MembersScreen())),
                   _tile(Icons.menu_book_rounded, 'Books',
@@ -58,12 +66,25 @@ class AppDrawer extends StatelessWidget {
                       onTap: () => _go(context, const IssueReturnScreen())),
                   _tile(Icons.currency_rupee_rounded, 'Payments',
                       onTap: () => _go(context, const PaymentsScreen())),
+                  _tile(Icons.qr_code_2_rounded, 'Library QR Code',
+                      badge: 'NEW',
+                      onTap: () => _go(context, const LibraryQrScreen())),
+                  _tile(Icons.mark_email_unread_rounded, 'Member Requests',
+                      badge: 'NEW',
+                      onTap: () =>
+                          _go(context, const MemberRequestsScreen())),
+                  _tile(Icons.view_carousel_rounded, 'Manage Slider',
+                      badge: 'NEW',
+                      onTap: () => _go(context, const ManageSliderScreen())),
                   _tile(Icons.event_available_rounded, 'Attendance',
                       onTap: () => _go(context, const AttendanceScreen())),
                   _tile(Icons.timelapse_rounded, 'Expiring Memberships',
                       onTap: () => _go(context, const ExpiringScreen())),
                   _tile(Icons.event_seat_rounded, 'Seat Management',
                       onTap: () => _go(context, const SeatScreen())),
+                  _tile(Icons.layers_rounded, 'Floor Management',
+                      badge: 'NEW',
+                      onTap: () => _go(context, const FloorScreen())),
                   _tile(Icons.access_time_filled_rounded, 'Plans & Shifts',
                       onTap: () => _go(context, const ShiftScreen())),
                   _tile(Icons.assignment_rounded, 'Enquiry Management',
