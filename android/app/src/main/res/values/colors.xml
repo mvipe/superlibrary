@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The SuperLibrary mark is red on white, so the adaptive icon sits on
+         white and the mark supplies the colour. -->
     <color name="ic_launcher_background">#FFFFFF</color>
 </resources>
