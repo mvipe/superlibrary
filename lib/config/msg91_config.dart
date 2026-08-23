@@ -5,8 +5,8 @@
 /// place it here, but move it to `services/msg91_service.dart`'s edge-function
 /// path before going to production.
 class Msg91Config {
-  static const String authKey = '404117AQvUYpgj64e33a96P1';
-  static const String templateId = '64e3441ad6fc05126946fb23';
+  static const String authKey = '562549AE9aSeIOVq6a86cc5eP1';
+  static const String templateId = '6a86cbffbe5f108ef70feb73';
 
   static const String senderId = 'SUPLIB';
   static const int otpLength = 4;
