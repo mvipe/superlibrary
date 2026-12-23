@@ -3,8 +3,10 @@ import '../theme/app_colors.dart';
 
 DateTime? _date(dynamic v) {
   if (v == null) return null;
-  if (v is DateTime) return v;
-  return DateTime.tryParse(v.toString());
+  if (v is DateTime) return v.isUtc ? v.toLocal() : v;
+  final d = DateTime.tryParse(v.toString());
+  if (d == null) return null;
+  return d.isUtc ? d.toLocal() : d;
 }
 
 // =====================================================================

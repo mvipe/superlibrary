@@ -5,7 +5,10 @@ import '../../theme/app_colors.dart';
 import '../../config/msg91_config.dart';
 import '../../services/msg91_service.dart';
 import '../../services/member_auth_service.dart';
+import 'join_library_screen.dart';
 import 'otp_screen.dart';
+
+enum _LoginRole { library, staff, student }
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -19,9 +22,8 @@ class _LoginScreenState extends State<LoginScreen> {
   final _memberCode = TextEditingController();
   bool _loading = false;
 
-  /// When true the person is logging in as a library MEMBER (member ID +
-  /// mobile) rather than as the library owner / manager.
-  bool _isMember = false;
+  _LoginRole _role = _LoginRole.library;
+  bool get _isMember => _role == _LoginRole.student;
 
   @override
   void dispose() {
@@ -89,8 +91,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _toast(String msg) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   @override
@@ -111,15 +112,43 @@ class _LoginScreenState extends State<LoginScreen> {
                       color: AppColors.ink)),
               const SizedBox(height: 6),
               Text(
-                  _isMember
-                      ? 'Sign in to mark attendance and see your records.'
-                      : 'Manage your library like a pro.',
+                  switch (_role) {
+                    _LoginRole.library => 'Manage your library like a pro.',
+                    _LoginRole.staff =>
+                      'Sign in to your library staff account.',
+                    _LoginRole.student =>
+                      'Sign in to mark attendance and see your records.',
+                  },
                   style: GoogleFonts.lexend(
                       fontSize: 14.5, color: AppColors.inkSoft)),
-              const SizedBox(height: 34),
+              const SizedBox(height: 24),
+
+              Text('Continue as',
+                  style: GoogleFonts.lexend(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.ink)),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  _roleOption(_LoginRole.library, 'Library',
+                      Icons.local_library_rounded),
+                  const SizedBox(width: 8),
+                  _roleOption(_LoginRole.staff, 'Staff', Icons.badge_rounded),
+                  const SizedBox(width: 8),
+                  _roleOption(
+                      _LoginRole.student, 'Student', Icons.school_rounded),
+                ],
+              ),
+              const SizedBox(height: 24),
 
               // ---- mobile number ----------------------------------------
-              Text('Mobile Number',
+              Text(
+                  _role == _LoginRole.student
+                      ? 'Student Mobile Number'
+                      : _role == _LoginRole.staff
+                          ? 'Staff Mobile Number'
+                          : 'Library Owner Mobile Number',
                   style: GoogleFonts.lexend(
                       fontWeight: FontWeight.w600, color: AppColors.ink)),
               const SizedBox(height: 10),
@@ -150,10 +179,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 ),
               ),
-
-              // ---- the member switch, right under the number ------------
-              const SizedBox(height: 12),
-              _memberToggle(),
 
               // ---- member ID (member mode only) -------------------------
               AnimatedSize(
@@ -189,6 +214,48 @@ class _LoginScreenState extends State<LoginScreen> {
                               'your library has on file.',
                               style: GoogleFonts.lexend(
                                   fontSize: 11.5, color: AppColors.inkFaint)),
+                          const SizedBox(height: 14),
+                          InkWell(
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => JoinLibraryScreen(
+                                    initialPhone: _phone.text.trim()),
+                              ),
+                            ),
+                            borderRadius: BorderRadius.circular(AppColors.rMd),
+                            child: Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 12),
+                              decoration: BoxDecoration(
+                                color:
+                                    AppColors.primary.withValues(alpha: 0.06),
+                                borderRadius:
+                                    BorderRadius.circular(AppColors.rMd),
+                                border: Border.all(
+                                    color: AppColors.primary
+                                        .withValues(alpha: 0.25)),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.person_add_alt_1_rounded,
+                                      color: AppColors.primary, size: 20),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                        'New student? Join a library & book your seat',
+                                        style: GoogleFonts.lexend(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppColors.primary)),
+                                  ),
+                                  Icon(Icons.arrow_forward_rounded,
+                                      color: AppColors.primary, size: 18),
+                                ],
+                              ),
+                            ),
+                          ),
                         ],
                       )
                     : const SizedBox(width: double.infinity),
@@ -251,39 +318,39 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  /// Deliberately small — it sits under the number as a secondary choice,
-  /// not as a second headline.
-  Widget _memberToggle() {
-    return InkWell(
-      onTap: () => setState(() => _isMember = !_isMember),
-      borderRadius: BorderRadius.circular(AppColors.rMd),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 22,
-              height: 22,
-              child: Checkbox(
-                value: _isMember,
-                onChanged: (v) => setState(() => _isMember = v ?? false),
-                activeColor: AppColors.primary,
-                side: BorderSide(color: AppColors.inkFaint, width: 1.5),
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                visualDensity: VisualDensity.compact,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Text("I'm a member",
-                style: GoogleFonts.lexend(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: _isMember ? AppColors.primary : AppColors.inkSoft)),
-            const SizedBox(width: 6),
-            Icon(Icons.qr_code_scanner_rounded,
-                size: 15,
-                color: _isMember ? AppColors.primary : AppColors.inkFaint),
-          ],
+  Widget _roleOption(_LoginRole role, String label, IconData icon) {
+    final selected = _role == role;
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => _role = role),
+        borderRadius: BorderRadius.circular(AppColors.rMd),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+          decoration: BoxDecoration(
+            color: selected
+                ? AppColors.primary.withValues(alpha: 0.09)
+                : AppColors.card,
+            borderRadius: BorderRadius.circular(AppColors.rMd),
+            border: Border.all(
+                color: selected ? AppColors.primary : AppColors.border,
+                width: selected ? 1.5 : 1),
+          ),
+          child: Column(
+            children: [
+              Icon(icon,
+                  size: 20,
+                  color: selected ? AppColors.primary : AppColors.inkSoft),
+              const SizedBox(height: 5),
+              Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.lexend(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? AppColors.primary : AppColors.inkSoft)),
+            ],
+          ),
         ),
       ),
     );
@@ -298,8 +365,7 @@ class _LoginScreenState extends State<LoginScreen> {
         decoration: BoxDecoration(
           color: AppColors.primary.withValues(alpha: 0.06),
           borderRadius: BorderRadius.circular(14),
-          border:
-              Border.all(color: AppColors.primary.withValues(alpha: 0.18)),
+          border: Border.all(color: AppColors.primary.withValues(alpha: 0.18)),
         ),
         child: Row(
           children: [
@@ -310,19 +376,17 @@ class _LoginScreenState extends State<LoginScreen> {
                 text: TextSpan(
                   style: GoogleFonts.lexend(
                       fontSize: 12.5, color: AppColors.inkSoft),
-                  children: [
-                    const TextSpan(text: 'Test login  •  '),
+                  children: const [
+                    TextSpan(text: 'Test login  •  '),
                     TextSpan(
                         text: Msg91Config.testPhone,
                         style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.ink)),
-                    const TextSpan(text: '   OTP '),
+                            fontWeight: FontWeight.w700, color: AppColors.ink)),
+                    TextSpan(text: '   OTP '),
                     TextSpan(
                         text: Msg91Config.testOtp,
                         style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.ink)),
+                            fontWeight: FontWeight.w700, color: AppColors.ink)),
                   ],
                 ),
               ),

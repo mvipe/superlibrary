@@ -164,7 +164,7 @@ class _MemberInvoicesScreenState extends State<MemberInvoicesScreen> {
                         subtitle:
                             'Fees and fines recorded by your library will appear here.')
                   else
-                    ...d.payments.map(_paymentTile),
+                    ...d.payments.map((p) => _paymentTile(p, d)),
                 ]
               else
                 ...[
@@ -388,10 +388,24 @@ class _MemberInvoicesScreenState extends State<MemberInvoicesScreen> {
     );
   }
 
-  Widget _paymentTile(Payment p) {
+  Widget _paymentTile(Payment p, _BillingData d) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: PremiumCard(
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => MemberBillScreen(
+              title: 'Payment Receipt',
+              bill: BillData.payment(
+                payment: p,
+                library: d.library,
+                member: d.me,
+                seat: d.seat,
+              ),
+            ),
+          ),
+        ),
         padding: const EdgeInsets.all(13),
         child: Row(
           children: [
@@ -408,14 +422,14 @@ class _MemberInvoicesScreenState extends State<MemberInvoicesScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(p.typeLabel,
+                  Text(p.titleWithNote,
                       style: GoogleFonts.lexend(
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
                           color: AppColors.ink)),
                   const SizedBox(height: 2),
                   Text(
-                      '${DateFormat('d MMM yyyy').format(p.date)}'
+                      '${p.dateTimeLabel}'
                       '  •  ${p.method.toUpperCase()}',
                       style: GoogleFonts.lexend(
                           fontSize: 12, color: AppColors.inkSoft)),

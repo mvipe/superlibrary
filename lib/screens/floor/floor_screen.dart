@@ -282,7 +282,7 @@ class _FloorFormState extends State<_FloorForm> {
   late final _note =
       TextEditingController(text: widget.floor?.note ?? '');
 
-  late Set<String> _shifts = {...(widget.floor?.shifts ?? const <String>[])};
+  late final Set<String> _shifts = {...(widget.floor?.shifts ?? const <String>[])};
   List<Shift> _available = const [];
   bool _saving = false;
 

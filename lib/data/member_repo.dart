@@ -1,8 +1,10 @@
+import 'dart:io';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/supabase_config.dart';
 import '../models/extras.dart';
 import '../models/models.dart';
 import '../services/member_auth_service.dart';
+import '../services/razorpay_service.dart';
 import 'repo.dart';
 
 /// Outcome of a member scanning the library's attendance QR.
@@ -28,7 +30,7 @@ class CheckInResult {
         distanceM: (m['distance_m'] as num?)?.round() ?? 0,
         markedAt: m['marked_at'] == null
             ? null
-            : DateTime.tryParse(m['marked_at'].toString()),
+            : DateTime.tryParse(m['marked_at'].toString())?.toLocal(),
       );
 }
 
@@ -54,7 +56,10 @@ class MemberAccount {
         paid: (m['paid'] as num?)?.toDouble() ?? 0,
         pending: (m['pending'] as num?)?.toDouble() ?? 0,
         fines: (m['fines'] as num?)?.toDouble() ?? 0,
-        due: (m['due'] as num?)?.toDouble() ?? 0,
+        // a negative due is credit (paid ahead), not money owed
+        due: ((m['due'] as num?)?.toDouble() ?? 0)
+            .clamp(0, double.infinity)
+            .toDouble(),
         invoiceCount: (m['invoice_count'] as num?)?.toInt() ?? 0,
       );
 }
@@ -67,6 +72,9 @@ class LibraryInfo {
   final String phone;
   final String timings;
   final String about;
+  final String logoUrl;
+  final String signatureUrl;
+  final String signatoryLabel;
 
   const LibraryInfo({
     this.name = '',
@@ -75,6 +83,9 @@ class LibraryInfo {
     this.phone = '',
     this.timings = '',
     this.about = '',
+    this.logoUrl = '',
+    this.signatureUrl = '',
+    this.signatoryLabel = '',
   });
 
   bool get hasDetails =>
@@ -125,23 +136,38 @@ class MemberRepo {
         .from('attendance')
         .select()
         .eq('member_id', me.memberId)
-        .gte('marked_at', since.toIso8601String())
+        .gte('marked_at', since.toUtc().toIso8601String())
         .order('marked_at', ascending: false);
     return (rows as List).map((e) => AttendanceEntry.fromMap(e)).toList();
   }
 
-  /// Today's check-in for this member, if there is one.
+  /// Day-by-day history, including the days they were due but did not come.
+  Future<List<AttendanceEntry>> myHistory({int days = 90}) async {
+    final list = await myAttendance(days: days);
+    Member? member;
+    try {
+      member = await me();
+    } catch (_) {
+      // Without the member's dates, show only the saved records.
+    }
+    return attendanceHistory(list, member, now: DateTime.now(), days: days);
+  }
+
+  /// Today's attendance record for this member, if there is one. A visit
+  /// comes before an Absent / Leave mark.
   Future<AttendanceEntry?> today() async {
     final list = await myAttendance(days: 2);
     final now = DateTime.now();
+    AttendanceEntry? other;
     for (final a in list) {
       if (a.markedAt.year == now.year &&
           a.markedAt.month == now.month &&
           a.markedAt.day == now.day) {
-        return a;
+        if (a.attended) return a;
+        other ??= a;
       }
     }
-    return null;
+    return other;
   }
 
   /// Number of days present in the current calendar month.
@@ -150,7 +176,9 @@ class MemberRepo {
     final now = DateTime.now();
     final days = <int>{};
     for (final a in list) {
-      if (a.markedAt.year == now.year && a.markedAt.month == now.month) {
+      if (a.attended &&
+          a.markedAt.year == now.year &&
+          a.markedAt.month == now.month) {
         days.add(a.markedAt.day);
       }
     }
@@ -197,8 +225,7 @@ class MemberRepo {
     if (!live) {
       final t = await today();
       if (t != null) {
-        await Repo.instance
-            .updateAttendanceState(t.id, AttendanceState.absent);
+        await Repo.instance.checkOut(t.id);
       }
       return const CheckInResult(
           ok: true, code: 'out', message: 'Checked out. See you next time!');
@@ -333,11 +360,10 @@ class MemberRepo {
     if (!live) return LibraryInfo(name: me.libraryName);
 
     try {
-      final row = await _c
-          .from('libraries')
-          .select('name, address, admin_email, admin_phone, timings, about')
-          .eq('id', me.libraryId)
-          .single();
+      // '*' so newer columns (logo, signature) are picked up when present
+      // and older databases without them still work.
+      final Map<String, dynamic> row =
+          await _c.from('libraries').select().eq('id', me.libraryId).single();
       return LibraryInfo(
         name: row['name']?.toString() ?? me.libraryName,
         address: row['address']?.toString() ?? '',
@@ -345,6 +371,9 @@ class MemberRepo {
         phone: row['admin_phone']?.toString() ?? '',
         timings: row['timings']?.toString() ?? '',
         about: row['about']?.toString() ?? '',
+        logoUrl: row['logo_url']?.toString() ?? '',
+        signatureUrl: row['signature_url']?.toString() ?? '',
+        signatoryLabel: row['signatory_label']?.toString() ?? '',
       );
     } catch (_) {
       return LibraryInfo(name: me.libraryName);
@@ -542,5 +571,302 @@ class MemberRepo {
     if (res is Map) return CheckInResult.fromMap(res.cast<String, dynamic>());
     return const CheckInResult(
         ok: false, code: 'error', message: 'Could not send your request.');
+  }
+
+  // -------------------------------------------------------------------
+  // Profile photo — the member sets their own
+  // -------------------------------------------------------------------
+  Future<CheckInResult> updateMyPhoto(File file) async {
+    final me = _s;
+    if (me == null) {
+      return const CheckInResult(
+          ok: false, code: 'no_member', message: 'Please sign in again.');
+    }
+    if (!live) {
+      return const CheckInResult(
+          ok: true, code: 'ok', message: 'Photo updated (preview).');
+    }
+    try {
+      final ext = file.path.contains('.')
+          ? file.path.split('.').last.toLowerCase()
+          : 'jpg';
+      final path = '${me.libraryId}/photos/member_${me.memberId}_'
+          '${DateTime.now().millisecondsSinceEpoch}.$ext';
+      await _c.storage.from('member-media').upload(path, file);
+      final url = _c.storage.from('member-media').getPublicUrl(path);
+      final res = await _c.rpc('member_set_photo',
+          params: {'p_url': url, 'p_member_id': me.memberId});
+      if (res is Map && res['ok'] == true) {
+        return const CheckInResult(
+            ok: true, code: 'ok', message: 'Profile photo updated');
+      }
+      return CheckInResult(
+          ok: false,
+          code: 'error',
+          message:
+              res is Map ? '${res['message']}' : 'Could not save your photo.');
+    } catch (e) {
+      return CheckInResult(
+          ok: false,
+          code: 'error',
+          message: 'Could not save your photo. Ask your library to update '
+              'the app database (v8). ($e)');
+    }
+  }
+
+  // -------------------------------------------------------------------
+  // Buying / renewing a seat from the member app
+  // -------------------------------------------------------------------
+  Future<SeatMap> seatMap() async {
+    if (!live) {
+      final shifts = await Repo.instance.shifts();
+      final allot = await Repo.instance.allSeatAllotments();
+      final lib = await Repo.instance.librarySeatCount();
+      return SeatMap(
+        totalSeats: lib,
+        online: true,
+        shifts: shifts,
+        taken: allot
+            .map((a) => TakenSeat(a.seatNo, a.shift, a.memberId == _mid))
+            .toList(),
+      );
+    }
+    Future<Map<String, dynamic>> call() async {
+      final res =
+          await _c.rpc('member_seat_map', params: {'p_member_id': _mid});
+      return (res as Map).cast<String, dynamic>();
+    }
+
+    String? why;
+    try {
+      var m = await call();
+      if (m['ok'] != true) {
+        // Usually a membership not yet linked to this login (older
+        // sessions) — link every membership on this phone, then retry.
+        final phone = _s?.phone ?? '';
+        if (phone.isNotEmpty) {
+          try {
+            await _c.rpc('member_claim_all', params: {'p_phone': phone});
+            m = await call();
+          } catch (_) {}
+        }
+      }
+      if (m['ok'] == true) return SeatMap.fromMap(m);
+      why = m['message']?.toString();
+    } on PostgrestException catch (e) {
+      // member_seat_map missing = supabase_v7_fixes.sql not run yet.
+      why = e.code == 'PGRST202' || e.message.contains('member_seat_map')
+          ? 'Online booking is not set up yet — the library needs to run '
+              'supabase_v7_fixes.sql.'
+          : e.message;
+    } catch (e) {
+      why = e.toString();
+    }
+
+    // Fallback: build the screen from tables the member can read, so they
+    // can still choose a plan and send a "pay at desk" request.
+    try {
+      final me = _s!;
+      final shiftRows = await _c
+          .from('shifts')
+          .select()
+          .eq('library_id', me.libraryId)
+          .order('fee');
+      final lib = await _c
+          .from('libraries')
+          .select('total_seats, plan')
+          .eq('id', me.libraryId)
+          .maybeSingle();
+      final mine = await _c
+          .from('seat_allotments')
+          .select('seat_no, shift')
+          .eq('member_id', me.memberId);
+      final shifts = (shiftRows as List)
+          .map((e) => Shift.fromMap((e as Map).cast<String, dynamic>()))
+          .toList();
+      if (shifts.isEmpty) throw Exception(why ?? 'No plans found');
+      final rawSeats = (lib?['total_seats'] as num?)?.toInt() ?? 0;
+      final plan = lib?['plan']?.toString() ?? 'trial';
+      final limit = plan == 'professional'
+          ? 150
+          : plan == 'business'
+              ? -1
+              : 50;
+      final seats = limit == -1 ? rawSeats : rawSeats.clamp(0, limit);
+      return SeatMap(
+        totalSeats: seats,
+        online: false,
+        shifts: shifts,
+        taken: (mine as List)
+            .map((e) => TakenSeat((e['seat_no'] as num?)?.toInt() ?? 0,
+                e['shift']?.toString() ?? '', true))
+            .toList(),
+        seatsUnknown: true,
+      );
+    } catch (_) {
+      throw Exception(why ?? 'Could not load seats');
+    }
+  }
+
+  /// Pays for [shifts] × [months] (and optionally [seatNo]) online into the
+  /// library owner's Razorpay. The server creates the order with the right
+  /// amount and verifies Razorpay's signature before booking anything.
+  Future<CheckInResult> buySeat({
+    required List<String> shifts,
+    required int months,
+    int? seatNo,
+  }) async {
+    final me = _s;
+    if (me == null) {
+      return const CheckInResult(
+          ok: false, code: 'no_member', message: 'Please sign in again.');
+    }
+    if (!live) {
+      return const CheckInResult(
+          ok: true, code: 'paid', message: 'Preview: seat booked.');
+    }
+    final fn = _c.functions;
+    try {
+      final order = await fn.invoke('payments', body: {
+        'action': 'seat_order',
+        'member_id': me.memberId,
+        'shifts': shifts,
+        'months': months,
+        if (seatNo != null) 'seat_no': seatNo,
+      });
+      final o = (order.data as Map?)?.cast<String, dynamic>() ?? {};
+      if (o['ok'] != true) {
+        return CheckInResult(
+            ok: false,
+            code: 'error',
+            message: o['message']?.toString() ?? 'Could not start payment.');
+      }
+      final pay = await RazorpayService.instance.checkout(
+        amount: (o['amount'] as num).toDouble(),
+        memberName: me.memberName,
+        description:
+            '${shifts.join(' + ')} • $months month${months == 1 ? '' : 's'}'
+            '${seatNo != null ? ' • Seat $seatNo' : ''}',
+        contact: me.phone,
+        keyId: o['key_id']?.toString(),
+        businessName: o['name']?.toString() ?? me.libraryName,
+        orderId: o['order_id']?.toString(),
+      );
+      if (!pay.success) {
+        return CheckInResult(
+            ok: false,
+            code: 'cancelled',
+            message: pay.message ?? 'Payment cancelled');
+      }
+      final check = await fn.invoke('payments', body: {
+        'action': 'seat_verify',
+        'order_id': pay.orderId ?? o['order_id'],
+        'payment_id': pay.paymentId,
+        'signature': pay.signature,
+      });
+      final v = (check.data as Map?)?.cast<String, dynamic>() ?? {};
+      return CheckInResult(
+        ok: v['ok'] == true,
+        code: v['status']?.toString() ?? 'error',
+        message: v['message']?.toString() ??
+            'Payment ${pay.paymentId} received — please show this at the desk.',
+      );
+    } on FunctionException catch (e) {
+      final d = e.details;
+      return CheckInResult(
+        ok: false,
+        code: 'error',
+        message: d is Map && d['message'] != null
+            ? d['message'].toString()
+            : (e.status == 404
+                ? 'Online booking is not set up for this library yet.'
+                : 'Payment failed (${e.status}).'),
+      );
+    }
+  }
+}
+
+/// A seat someone already holds, as the member app sees it (no names).
+class TakenSeat {
+  final int seatNo;
+  final String shift;
+  final bool mine;
+  const TakenSeat(this.seatNo, this.shift, this.mine);
+}
+
+class SeatFloor {
+  final String name;
+  final int from;
+  final int to;
+  const SeatFloor(this.name, this.from, this.to);
+}
+
+/// Everything the Buy Seat screen needs.
+class SeatMap {
+  final int totalSeats;
+
+  /// The library can take online payments end-to-end.
+  final bool online;
+  final List<Shift> shifts;
+  final List<TakenSeat> taken;
+  final List<SeatFloor> floors;
+
+  /// True when other members' bookings could not be read (fallback mode):
+  /// the seat picker is hidden and the library allots the seat.
+  final bool seatsUnknown;
+
+  const SeatMap({
+    this.seatsUnknown = false,
+    this.totalSeats = 0,
+    this.online = false,
+    this.shifts = const [],
+    this.taken = const [],
+    this.floors = const [],
+  });
+
+  factory SeatMap.fromMap(Map<String, dynamic> m) {
+    final rawSeats = (m['total_seats'] as num?)?.toInt() ?? 0;
+    final limit = (m['seat_limit'] as num?)?.toInt();
+    final seats =
+        limit == null || limit < 0 ? rawSeats : rawSeats.clamp(0, limit);
+    return SeatMap(
+      totalSeats: seats,
+      online: m['online'] == true,
+      shifts: ((m['shifts'] as List?) ?? const [])
+          .map((e) => Shift.fromMap((e as Map).cast<String, dynamic>()))
+          .toList(),
+      taken: ((m['taken'] as List?) ?? const []).map((e) {
+        final t = (e as Map).cast<String, dynamic>();
+        return TakenSeat((t['seat_no'] as num?)?.toInt() ?? 0,
+            t['shift']?.toString() ?? '', t['mine'] == true);
+      }).toList(),
+      floors: ((m['floors'] as List?) ?? const []).map((e) {
+        final f = (e as Map).cast<String, dynamic>();
+        return SeatFloor(
+            f['name']?.toString() ?? '',
+            (f['seat_from'] as num?)?.toInt() ?? 1,
+            (f['seat_to'] as num?)?.toInt() ?? 1);
+      }).toList(),
+    );
+  }
+
+  /// Is [seat] free for every one of [shifts] (ignoring my own booking)?
+  bool isFree(int seat, List<String> shifts) {
+    final want = shifts.contains('Full Day') ? const ['Full Day'] : shifts;
+    for (final t in taken) {
+      if (t.seatNo != seat || t.mine) continue;
+      for (final s in want) {
+        if (seatShiftsConflict(t.shift, s)) return false;
+      }
+    }
+    return true;
+  }
+
+  /// The seat I currently hold, if any.
+  int? get mySeat {
+    for (final t in taken) {
+      if (t.mine) return t.seatNo;
+    }
+    return null;
   }
 }

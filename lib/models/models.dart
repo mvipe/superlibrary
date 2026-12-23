@@ -104,10 +104,9 @@ class Member {
           orElse: () => MemberStatus.active,
         ),
         photoUrl: m['photo_url'],
-        documents: (m['documents'] as List?)
-                ?.map((e) => e.toString())
-                .toList() ??
-            const [],
+        documents:
+            (m['documents'] as List?)?.map((e) => e.toString()).toList() ??
+                const [],
         seatNo: m['seat_no'],
         plan: m['plan'],
         joinedAt: _date(m['joined_at']),
@@ -142,26 +141,70 @@ class Member {
         'documents': documents,
         'seat_no': seatNo,
         'plan': plan,
-        'joined_at': joinedAt?.toIso8601String(),
-        'expires_at': expiresAt?.toIso8601String(),
+        'joined_at': joinedAt?.toUtc().toIso8601String(),
+        'expires_at': expiresAt?.toUtc().toIso8601String(),
         'address': address,
         'gender': gender,
         'is_vip': isVip,
-        'start_date': startDate?.toIso8601String(),
-        'bill_date': billDate?.toIso8601String(),
+        'start_date': startDate?.toUtc().toIso8601String(),
+        'bill_date': billDate?.toUtc().toIso8601String(),
         'payment_method': paymentMethod,
         'due_amount': dueAmount,
-        'due_reminder': dueReminder?.toIso8601String(),
-        'dob': dob?.toIso8601String(),
+        'due_reminder': dueReminder?.toUtc().toIso8601String(),
+        'dob': dob?.toUtc().toIso8601String(),
         'home_phone': homePhone,
         'father_name': fatherName,
         'unique_id': uniqueId,
         'institute': institute,
         'course': course,
-        'marriage_anniversary': marriageAnniversary?.toIso8601String(),
+        'marriage_anniversary': marriageAnniversary?.toUtc().toIso8601String(),
         'batch_start': batchStart,
         'batch_end': batchEnd,
         'remark': remark,
+      };
+
+  /// A member can hold more than one plan (e.g. Morning + Evening). They are
+  /// stored in [plan] joined with " + ".
+  static const planSeparator = ' + ';
+
+  List<String> get planNames => (plan ?? '')
+      .split(planSeparator)
+      .map((e) => e.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+
+  /// Status as it really is right now. A member saved as Active whose plan
+  /// end date has passed is Expired; an Expired member whose plan was renewed
+  /// into the future is Active again. Inactive is a manual choice and stays.
+  MemberStatus get effectiveStatus {
+    if (status == MemberStatus.inactive) return status;
+    if (isVip || expiresAt == null) return status;
+    final now = DateTime.now();
+    if (expiresAt!.isBefore(now)) return MemberStatus.expired;
+    if (status == MemberStatus.expired) return MemberStatus.active;
+    return status;
+  }
+
+  /// Whether this member was due in the library on [day]: already joined and
+  /// the plan still running. Days outside that are never counted as absent.
+  bool expectedOn(DateTime day) {
+    if (status == MemberStatus.inactive) return false;
+    final d = DateTime(day.year, day.month, day.day);
+    final from = joinedAt;
+    if (from != null && d.isBefore(DateTime(from.year, from.month, from.day))) {
+      return false;
+    }
+    if (isVip) return true;
+    final to = expiresAt;
+    if (to == null) return status == MemberStatus.active;
+    return !d.isAfter(DateTime(to.year, to.month, to.day));
+  }
+
+  /// Sort order on the "All" tab: Active, then Inactive, then Expired.
+  int get statusRank => switch (status) {
+        MemberStatus.active => 0,
+        MemberStatus.inactive => 1,
+        MemberStatus.expired => 2,
       };
 
   Member copyWith({
@@ -292,6 +335,8 @@ class Book {
     int? totalCopies,
     int? availableCopies,
     Color? accent,
+    String? coverUrl,
+    bool clearCover = false,
   }) =>
       Book(
         id: id,
@@ -301,7 +346,7 @@ class Book {
         category: category ?? this.category,
         totalCopies: totalCopies ?? this.totalCopies,
         availableCopies: availableCopies ?? this.availableCopies,
-        coverUrl: coverUrl,
+        coverUrl: clearCover ? null : (coverUrl ?? this.coverUrl),
         accent: accent ?? this.accent,
       );
 }
@@ -347,7 +392,7 @@ class Transaction {
         'book_title': bookTitle,
         'member_name': memberName,
         'type': isReturn ? 'return' : 'issue',
-        'due_at': dueAt?.toIso8601String(),
+        'due_at': dueAt?.toUtc().toIso8601String(),
       };
 }
 
@@ -369,8 +414,7 @@ class Loan {
     this.dueAt,
   });
 
-  bool get isOverdue =>
-      dueAt != null && dueAt!.isBefore(DateTime.now());
+  bool get isOverdue => dueAt != null && dueAt!.isBefore(DateTime.now());
   int get daysOverdue =>
       dueAt == null ? 0 : DateTime.now().difference(dueAt!).inDays;
 }
@@ -412,6 +456,13 @@ class Payment {
   final DateTime date;
   final String? photoUrl;
 
+  /// Paid ahead: the member's plan (paid for with this fee) still runs more
+  /// than a month into the future. Worked out on read, not stored.
+  final bool isAdvance;
+
+  /// Remark — e.g. why a fine was charged ("Late return of book").
+  final String note;
+
   const Payment({
     required this.id,
     this.memberId,
@@ -423,10 +474,45 @@ class Payment {
     this.method = 'cash',
     required this.date,
     this.photoUrl,
+    this.isAdvance = false,
+    this.note = '',
   });
 
   String get typeLabel =>
       type == PaymentType.membership ? 'Membership Fee' : 'Fine';
+
+  /// "Fine — Late return of book" / "Membership Fee".
+  String get titleWithNote =>
+      note.trim().isEmpty ? typeLabel : '$typeLabel — ${note.trim()}';
+
+  bool get isOutstanding => status != PaymentStatus.paid;
+
+  /// "11 Dec 2026, 4:35 PM" — used on receipts and lists.
+  String get dateTimeLabel => DateFormat('d MMM yyyy, h:mm a').format(date);
+
+  Payment copyWith({
+    double? amount,
+    PaymentStatus? status,
+    String? method,
+    DateTime? date,
+    String? photoUrl,
+    bool? isAdvance,
+    String? note,
+  }) =>
+      Payment(
+        id: id,
+        memberId: memberId,
+        memberName: memberName,
+        memberCode: memberCode,
+        type: type,
+        amount: amount ?? this.amount,
+        status: status ?? this.status,
+        method: method ?? this.method,
+        date: date ?? this.date,
+        photoUrl: photoUrl ?? this.photoUrl,
+        isAdvance: isAdvance ?? this.isAdvance,
+        note: note ?? this.note,
+      );
 
   factory Payment.fromMap(Map<String, dynamic> m) => Payment(
         id: m['id'].toString(),
@@ -443,6 +529,7 @@ class Payment {
         ),
         method: m['method'] ?? 'cash',
         date: _date(m['paid_at']) ?? _date(m['created_at']) ?? DateTime.now(),
+        note: (m['note'] ?? '').toString(),
       );
 
   Map<String, dynamic> toMap() => {
@@ -453,30 +540,41 @@ class Payment {
         'amount': amount,
         'status': status.name,
         'method': method,
-        'paid_at':
-            status == PaymentStatus.paid ? date.toIso8601String() : null,
+        'paid_at': status == PaymentStatus.paid
+            ? date.toUtc().toIso8601String()
+            : null,
       };
 }
 
 // =====================================================================
 // Attendance
 // =====================================================================
-enum AttendanceState { present, absent, pending }
+enum AttendanceState { present, absent, leave, checkedOut, pending }
 
 extension AttendanceStateX on AttendanceState {
+  /// The value stored in the database — not always the same as [name].
+  String get dbValue =>
+      this == AttendanceState.checkedOut ? 'checked_out' : name;
+
   String get label => switch (this) {
         AttendanceState.present => 'Present',
         AttendanceState.absent => 'Absent',
+        AttendanceState.leave => 'Leave',
+        AttendanceState.checkedOut => 'Checked Out',
         AttendanceState.pending => 'Pending',
       };
   Color get color => switch (this) {
         AttendanceState.present => AppColors.success,
         AttendanceState.absent => AppColors.danger,
+        AttendanceState.leave => AppColors.warning,
+        AttendanceState.checkedOut => AppColors.info,
         AttendanceState.pending => AppColors.warning,
       };
   Color get bg => switch (this) {
         AttendanceState.present => AppColors.successBg,
         AttendanceState.absent => AppColors.dangerBg,
+        AttendanceState.leave => AppColors.warningBg,
+        AttendanceState.checkedOut => AppColors.infoBg,
         AttendanceState.pending => AppColors.warningBg,
       };
 }
@@ -488,6 +586,7 @@ class AttendanceEntry {
   final DateTime markedAt;
   final AttendanceState state;
   final String? photoUrl;
+  final DateTime? checkedOutAt;
 
   const AttendanceEntry({
     required this.id,
@@ -496,27 +595,89 @@ class AttendanceEntry {
     required this.markedAt,
     required this.state,
     this.photoUrl,
+    this.checkedOutAt,
   });
 
+  /// Check-in time.
   String get time => DateFormat('h:mm a').format(markedAt);
+
+  /// A row is "checked out" once the member (or admin) closed the session.
+  bool get isCheckedOut =>
+      checkedOutAt != null || state == AttendanceState.checkedOut;
+
+  /// Came to the library that day, whether or not they have left since.
+  bool get attended => state == AttendanceState.present || isCheckedOut;
+
+  /// Still inside the library.
+  bool get isIn =>
+      state == AttendanceState.present && checkedOutAt == null;
+
+  String? get checkOutTime =>
+      checkedOutAt == null ? null : DateFormat('h:mm a').format(checkedOutAt!);
 
   factory AttendanceEntry.fromMap(Map<String, dynamic> m) => AttendanceEntry(
         id: m['id'].toString(),
         memberId: m['member_id']?.toString(),
         memberName: m['member_name'] ?? '',
-        markedAt: _date(m['marked_at']) ?? DateTime.now(),
+        // Stored as timestamptz (UTC) — show in the phone's local time.
+        markedAt: _date(m['marked_at'])?.toLocal() ?? DateTime.now(),
         state: AttendanceState.values.firstWhere(
-          (e) => e.name == (m['state'] ?? 'present'),
+          (e) => e.dbValue == (m['state'] ?? 'present'),
           orElse: () => AttendanceState.present,
         ),
+        checkedOutAt: _date(m['checked_out_at'])?.toLocal(),
       );
 
   Map<String, dynamic> toMap() => {
         'member_id': memberId,
         'member_name': memberName,
-        'state': state.name,
-        'marked_at': markedAt.toIso8601String(),
+        'state': state.dbValue,
+        'marked_at': markedAt.toUtc().toIso8601String(),
       };
+}
+
+/// A member's day-by-day history, newest first: the saved [entries] plus an
+/// Absent entry for every past day [member] was due but has no record.
+/// Today is never filled in, because the day is not over yet.
+List<AttendanceEntry> attendanceHistory(
+  List<AttendanceEntry> entries,
+  Member? member, {
+  required DateTime now,
+  int days = 90,
+}) {
+  DateTime dayOf(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  // A visit outranks an Absent / Leave mark left on the same day.
+  final visited = {
+    for (final a in entries)
+      if (a.attended) dayOf(a.markedAt)
+  };
+  final out = <AttendanceEntry>[];
+  final recorded = <DateTime>{...visited};
+  for (final a in entries) {
+    final day = dayOf(a.markedAt);
+    if (a.attended) {
+      out.add(a);
+    } else if (recorded.add(day)) {
+      out.add(a);
+    }
+  }
+
+  if (member != null && member.joinedAt != null) {
+    for (var i = 1; i < days; i++) {
+      final day = DateTime(now.year, now.month, now.day - i);
+      if (recorded.contains(day) || !member.expectedOn(day)) continue;
+      out.add(AttendanceEntry(
+        id: 'missed-${day.toIso8601String()}',
+        memberId: member.id,
+        memberName: member.name,
+        markedAt: day,
+        state: AttendanceState.absent,
+      ));
+    }
+  }
+  out.sort((a, b) => b.markedAt.compareTo(a.markedAt));
+  return out;
 }
 
 // =====================================================================
@@ -533,6 +694,32 @@ class Library {
   final DateTime? planExpiresAt;
   final String? referralCode;
 
+  /// The owner's own Razorpay Key ID — fee collection goes to THEIR account.
+  /// Saved separately (see SupabaseService.setRazorpayKey) so older databases
+  /// without the column keep working.
+  final String? razorpayKeyId;
+
+  /// Public URL of the library's logo (Library Profile screen).
+  final String? logoUrl;
+
+  /// Short public code new students type to join this library.
+  final String? joinCode;
+
+  /// Postal address (Library Profile) — printed on receipts and bills.
+  final String address;
+
+  /// Opening hours (Library Profile).
+  final String timings;
+
+  /// Owner's signature image, printed above the signatory line on every
+  /// receipt, invoice and bill.
+  final String? signatureUrl;
+
+  /// Text under the signature (e.g. "Manager"). Empty = "Authorised Signatory".
+  final String signatoryLabel;
+
+  bool get hasSignature => (signatureUrl ?? '').trim().isNotEmpty;
+
   const Library({
     required this.id,
     required this.name,
@@ -543,7 +730,37 @@ class Library {
     this.plan = 'free',
     this.planExpiresAt,
     this.referralCode,
+    this.razorpayKeyId,
+    this.logoUrl,
+    this.joinCode,
+    this.address = '',
+    this.timings = '',
+    this.signatureUrl,
+    this.signatoryLabel = '',
   });
+
+  bool get hasLogo => (logoUrl ?? '').trim().isNotEmpty;
+
+  bool get hasRazorpay => (razorpayKeyId ?? '').trim().startsWith('rzp_');
+
+  /// Maximum seats available under the active SuperLibrary subscription.
+  /// Trial/free accounts use the Starter allowance; Business is unlimited.
+  int get seatLimit {
+    switch (plan) {
+      case 'professional':
+        return 150;
+      case 'business':
+        return -1;
+      case 'starter':
+      case 'trial':
+      case 'free':
+      default:
+        return 50;
+    }
+  }
+
+  int get effectiveTotalSeats =>
+      seatLimit == -1 ? totalSeats : totalSeats.clamp(0, seatLimit);
 
   bool get isPaid => plan != 'free' && plan != 'trial';
 
@@ -557,6 +774,13 @@ class Library {
         plan: m['plan'] ?? 'free',
         planExpiresAt: _date(m['plan_expires_at']),
         referralCode: m['referral_code'],
+        razorpayKeyId: m['razorpay_key_id'],
+        logoUrl: m['logo_url'],
+        joinCode: m['join_code'],
+        address: (m['address'] ?? '').toString(),
+        timings: (m['timings'] ?? '').toString(),
+        signatureUrl: m['signature_url'],
+        signatoryLabel: (m['signatory_label'] ?? '').toString(),
       );
 
   Map<String, dynamic> toMap() => {
@@ -566,7 +790,7 @@ class Library {
         'admin_email': adminEmail,
         'total_seats': totalSeats,
         'plan': plan,
-        'plan_expires_at': planExpiresAt?.toIso8601String(),
+        'plan_expires_at': planExpiresAt?.toUtc().toIso8601String(),
         'referral_code': referralCode,
       };
 
@@ -577,7 +801,13 @@ class Library {
           int? totalSeats,
           String? plan,
           DateTime? planExpiresAt,
-          String? referralCode}) =>
+          String? referralCode,
+          String? razorpayKeyId,
+          String? logoUrl,
+          String? address,
+          String? timings,
+          String? signatureUrl,
+          String? signatoryLabel}) =>
       Library(
         id: id,
         name: name ?? this.name,
@@ -588,6 +818,13 @@ class Library {
         plan: plan ?? this.plan,
         planExpiresAt: planExpiresAt ?? this.planExpiresAt,
         referralCode: referralCode ?? this.referralCode,
+        razorpayKeyId: razorpayKeyId ?? this.razorpayKeyId,
+        logoUrl: logoUrl ?? this.logoUrl,
+        joinCode: joinCode,
+        address: address ?? this.address,
+        timings: timings ?? this.timings,
+        signatureUrl: signatureUrl ?? this.signatureUrl,
+        signatoryLabel: signatoryLabel ?? this.signatoryLabel,
       );
 }
 
@@ -778,11 +1015,36 @@ class Shift {
       );
 
   static List<Shift> defaults() => const [
-        Shift(id: 's-morning', name: 'Morning', startTime: '06:00 AM', endTime: '12:00 PM', fee: 500),
-        Shift(id: 's-afternoon', name: 'Afternoon', startTime: '12:00 PM', endTime: '04:00 PM', fee: 400),
-        Shift(id: 's-evening', name: 'Evening', startTime: '04:00 PM', endTime: '08:00 PM', fee: 500),
-        Shift(id: 's-night', name: 'Night', startTime: '08:00 PM', endTime: '11:00 PM', fee: 400),
-        Shift(id: 's-fullday', name: 'Full Day', startTime: '06:00 AM', endTime: '11:00 PM', fee: 1000),
+        Shift(
+            id: 's-morning',
+            name: 'Morning',
+            startTime: '06:00 AM',
+            endTime: '12:00 PM',
+            fee: 500),
+        Shift(
+            id: 's-afternoon',
+            name: 'Afternoon',
+            startTime: '12:00 PM',
+            endTime: '04:00 PM',
+            fee: 400),
+        Shift(
+            id: 's-evening',
+            name: 'Evening',
+            startTime: '04:00 PM',
+            endTime: '08:00 PM',
+            fee: 500),
+        Shift(
+            id: 's-night',
+            name: 'Night',
+            startTime: '08:00 PM',
+            endTime: '11:00 PM',
+            fee: 400),
+        Shift(
+            id: 's-fullday',
+            name: 'Full Day',
+            startTime: '06:00 AM',
+            endTime: '11:00 PM',
+            fee: 1000),
       ];
 }
 
@@ -927,14 +1189,15 @@ class Expense {
         title: m['title'] ?? '',
         amount: (m['amount'] as num?)?.toDouble() ?? 0,
         note: m['note'] ?? '',
-        spentOn: _date(m['spent_on']) ?? _date(m['created_at']) ?? DateTime.now(),
+        spentOn:
+            _date(m['spent_on']) ?? _date(m['created_at']) ?? DateTime.now(),
       );
 
   Map<String, dynamic> toMap() => {
         'title': title,
         'amount': amount,
         'note': note,
-        'spent_on': spentOn.toIso8601String(),
+        'spent_on': spentOn.toUtc().toIso8601String(),
       };
 
   Expense copyWith(
@@ -996,8 +1259,8 @@ class Invoice {
         phone: m['phone'] ?? '',
         date: _date(m['date']) ?? _date(m['created_at']) ?? DateTime.now(),
         items: (m['items'] as List?)
-                ?.map((e) => InvoiceItem.fromMap(
-                    (e as Map).cast<String, dynamic>()))
+                ?.map((e) =>
+                    InvoiceItem.fromMap((e as Map).cast<String, dynamic>()))
                 .toList() ??
             const [],
         taxPercent: (m['tax_percent'] as num?)?.toDouble() ?? 0,
@@ -1008,7 +1271,7 @@ class Invoice {
         'invoice_no': invoiceNo,
         'bill_to': billTo,
         'phone': phone,
-        'date': date.toIso8601String(),
+        'date': date.toUtc().toIso8601String(),
         'items': items.map((i) => i.toMap()).toList(),
         'tax_percent': taxPercent,
         'notes': notes,
@@ -1037,8 +1300,29 @@ class Tax {
       Tax(id: id, name: name ?? this.name, percent: percent ?? this.percent);
 }
 
+/// Parses a date / timestamp from Supabase. Timestamps come back in UTC
+/// ("…+00:00"); they are turned into the phone's local time (IST) here, so
+/// every screen, receipt and report shows the real clock time.
 DateTime? _date(dynamic v) {
   if (v == null) return null;
-  if (v is DateTime) return v;
-  return DateTime.tryParse(v.toString());
+  if (v is DateTime) return v.isUtc ? v.toLocal() : v;
+  final d = DateTime.tryParse(v.toString());
+  if (d == null) return null;
+  return d.isUtc ? d.toLocal() : d;
 }
+
+/// Last 10 digits of an Indian mobile ("+91 +91 98765…" -> "98765…").
+String phone10(String p) {
+  final d = p.replaceAll(RegExp(r'[^0-9]'), '');
+  return d.length > 10 ? d.substring(d.length - 10) : d;
+}
+
+/// "+91 98765 43210" for display, whatever was saved.
+String displayPhone(String p) {
+  final d = phone10(p);
+  if (d.length != 10) return p.trim();
+  return '+91 ${d.substring(0, 5)} ${d.substring(5)}';
+}
+
+/// Public version of [_date] for other files (repos, member models).
+DateTime? parseDbDate(dynamic v) => _date(v);

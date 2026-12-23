@@ -6,6 +6,8 @@ import '../../theme/app_colors.dart';
 import '../../services/msg91_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/member_auth_service.dart';
+import '../../services/sms_consent.dart';
+import '../../services/access_control.dart';
 import '../main_shell.dart';
 import '../member/member_shell.dart';
 import '../onboarding/onboarding_screen.dart';
@@ -19,11 +21,15 @@ class OtpScreen extends StatefulWidget {
   final String? memberCode;
   final MemberLookup? memberLookup;
 
+  /// Non-null when a NEW student is joining a library with its join code.
+  final JoinRequest? join;
+
   const OtpScreen({
     super.key,
     required this.phone,
     this.memberCode,
     this.memberLookup,
+    this.join,
   });
 
   bool get isMember => memberCode != null && memberLookup != null;
@@ -44,6 +50,19 @@ class _OtpScreenState extends State<OtpScreen> {
   void initState() {
     super.initState();
     _startTimer();
+    _listenForSms();
+  }
+
+  /// Android: auto-read the OTP SMS (one-tap "Allow" sheet), fill the boxes
+  /// and verify. iOS shows the code above the keyboard via autofillHints.
+  void _listenForSms() {
+    SmsConsent.instance.listen(
+      length: 4,
+      onCode: (code) {
+        if (!mounted || _loading) return;
+        _distribute(code);
+      },
+    );
   }
 
   void _startTimer() {
@@ -61,12 +80,24 @@ class _OtpScreenState extends State<OtpScreen> {
   String get _otp => _c.map((e) => e.text).join();
 
   Future<void> _verify() async {
-    if (_otp.length != 4) return;
+    if (_otp.length != 4 || _loading) return;
     setState(() => _loading = true);
     final ok = await Msg91Service.instance.verifyOtp(widget.phone, _otp);
     if (!mounted) return;
     if (ok) {
       try {
+        if (widget.join != null) {
+          // ---- new student joining a library ----------------------------
+          await MemberAuthService.instance
+              .selfJoin(phone: widget.phone, join: widget.join!);
+          if (!mounted) return;
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(builder: (_) => const MemberShell()),
+            (_) => false,
+          );
+          return;
+        }
         if (widget.isMember) {
           // ---- member sign-in ------------------------------------------
           await MemberAuthService.instance.signInWithVerifiedPhone(
@@ -88,6 +119,15 @@ class _OtpScreenState extends State<OtpScreen> {
         await SupabaseService.instance.loadLibraries();
         final lib = SupabaseService.instance.library;
         if (!mounted) return;
+        if (lib == null && AccessControl.instance.isStaff) {
+          await SupabaseService.instance.signOut();
+          if (!mounted) return;
+          setState(() => _loading = false);
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('No branch is assigned to your staff account. '
+                  'Please ask the library owner.')));
+          return;
+        }
         Navigator.pushAndRemoveUntil(
           context,
           MaterialPageRoute(
@@ -112,6 +152,7 @@ class _OtpScreenState extends State<OtpScreen> {
 
   @override
   void dispose() {
+    SmsConsent.instance.stop();
     _timer?.cancel();
     for (final c in _c) {
       c.dispose();
@@ -186,6 +227,7 @@ class _OtpScreenState extends State<OtpScreen> {
                         onPressed: () async {
                           await Msg91Service.instance.resendOtp(widget.phone);
                           _startTimer();
+                          _listenForSms();
                         },
                         child: Text('Resend OTP',
                             style: GoogleFonts.lexend(
@@ -208,7 +250,7 @@ class _OtpScreenState extends State<OtpScreen> {
     }
     FocusScope.of(context).unfocus();
     setState(() {});
-    if (_otp.length == 4) _verify();
+    if (_otp.length == 4 && !_loading) _verify();
   }
 
   Widget _otpBox(int i) {

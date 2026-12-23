@@ -13,6 +13,7 @@ import '../../data/member_repo.dart';
 import '../../models/models.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/common.dart';
+import '../../widgets/library_logo.dart';
 
 /// The member's digital library card.
 ///
@@ -123,25 +124,42 @@ class _MemberIdCardScreenState extends State<MemberIdCardScreen> {
             decoration: BoxDecoration(
               gradient: LinearGradient(colors: AppColors.heroGradient),
             ),
-            child: Column(
+            child: Row(
               children: [
-                Text(
-                    widget.library.name.isEmpty
-                        ? 'Library'
-                        : widget.library.name,
-                    textAlign: TextAlign.center,
-                    style: GoogleFonts.lexend(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white)),
-                if (widget.library.address.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(widget.library.address,
-                      textAlign: TextAlign.center,
-                      style: GoogleFonts.lexend(
-                          fontSize: 11.5,
-                          color: Colors.white.withValues(alpha: 0.9))),
-                ],
+                // White disc so any logo (or the initials) reads on the banner.
+                Container(
+                  decoration: const BoxDecoration(
+                      color: Colors.white, shape: BoxShape.circle),
+                  child: LibraryLogo(
+                      url: widget.library.logoUrl,
+                      name: widget.library.name,
+                      size: 48),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                          widget.library.name.isEmpty
+                              ? 'Library'
+                              : widget.library.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.lexend(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white)),
+                      if (widget.library.address.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(widget.library.address,
+                            style: GoogleFonts.lexend(
+                                fontSize: 11.5,
+                                color: Colors.white.withValues(alpha: 0.9))),
+                      ],
+                    ],
+                  ),
+                ),
               ],
             ),
           ),

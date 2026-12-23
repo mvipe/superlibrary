@@ -7,7 +7,8 @@ import '../../models/models.dart';
 import '../../data/repo.dart';
 import '../../services/supabase_service.dart';
 import '../../services/razorpay_service.dart';
-import '../../config/razorpay_config.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../config/supabase_config.dart';
 import '../../widgets/common.dart';
 
 class SubscriptionScreen extends StatefulWidget {
@@ -33,53 +34,90 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     return e.difference(DateTime.now()).inDays.clamp(0, 99);
   }
 
-  Future<void> _choose(SubPlan plan) async {
-    if (_lib == null) return;
-    final total = plan.totalFor(_cycle);
+  void _toast(String m, {bool ok = false}) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          backgroundColor: ok ? AppColors.success : null, content: Text(m)));
 
-    if (!RazorpayConfig.isConfigured) {
-      final ok = await confirmDialog(context,
-          title: 'Activate ${plan.name} (demo)?',
-          message:
-              'Razorpay key is not set, so this activates ${plan.name} (${_cycle.label}) in demo mode without a real charge.',
-          confirmLabel: 'Activate',
-          danger: false);
-      if (ok == true) await _apply(plan);
+  /// Server-verified purchase:
+  ///   1. the "payments" Edge Function creates a Razorpay order for the
+  ///      exact plan price (the app cannot change the amount),
+  ///   2. Razorpay checkout runs with that order,
+  ///   3. the function checks Razorpay's signature and only THEN switches
+  ///      the plan on. Nothing is activated without a real, verified payment.
+  Future<void> _choose(SubPlan plan) async {
+    final lib = _lib;
+    if (lib == null || _busy) return;
+
+    // Preview build with no backend — nothing real to charge.
+    if (!SupabaseConfig.isConfigured) {
+      _toast('Connect Supabase to buy a plan.');
       return;
     }
 
     setState(() => _busy = true);
-    final res = await RazorpayService.instance.checkout(
-      amount: total,
-      memberName: _lib!.adminName,
-      description: 'SuperLibrary ${plan.name} • ${_cycle.label}',
-      contact: _lib!.adminPhone,
-      email: _lib!.adminEmail,
-    );
-    if (!mounted) return;
-    setState(() => _busy = false);
-    if (res.success) {
-      await _apply(plan);
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(res.message ?? 'Payment cancelled')));
-    }
-  }
+    try {
+      final fn = Supabase.instance.client.functions;
+      final order = await fn.invoke('payments', body: {
+        'action': 'subscription_order',
+        'library_id': lib.id,
+        'plan': plan.id,
+        'cycle': _cycle.id,
+      });
+      final o = (order.data as Map?)?.cast<String, dynamic>() ?? {};
+      if (o['ok'] != true) {
+        throw Exception(o['message'] ?? 'Could not start the payment');
+      }
 
-  Future<void> _apply(SubPlan plan) async {
-    setState(() => _busy = true);
-    final now = DateTime.now();
-    final expires = DateTime(now.year, now.month + _cycle.months, now.day);
-    final updated = _lib!.copyWith(plan: plan.id, planExpiresAt: expires);
-    await SupabaseService.instance.updateLibrary(updated);
-    // If this library was referred by someone, credit their referral now.
-    await Repo.instance.creditReferralFor(_lib!.id);
-    Repo.revision.value++;
-    if (!mounted) return;
-    setState(() => _busy = false);
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        backgroundColor: AppColors.success,
-        content: Text('${plan.name} (${_cycle.label}) activated 🎉')));
+      final res = await RazorpayService.instance.checkout(
+        amount: (o['amount'] as num).toDouble(),
+        memberName: lib.adminName,
+        description: 'SuperLibrary ${plan.name} • ${_cycle.label}',
+        contact: lib.adminPhone,
+        email: lib.adminEmail,
+        keyId: o['key_id']?.toString(),
+        businessName: 'SuperLibrary',
+        orderId: o['order_id']?.toString(),
+      );
+      if (!res.success) {
+        if (mounted) _toast(res.message ?? 'Payment cancelled');
+        return;
+      }
+
+      final check = await fn.invoke('payments', body: {
+        'action': 'subscription_verify',
+        'order_id': res.orderId ?? o['order_id'],
+        'payment_id': res.paymentId,
+        'signature': res.signature,
+      });
+      final v = (check.data as Map?)?.cast<String, dynamic>() ?? {};
+      if (v['ok'] != true) {
+        throw Exception(v['message'] ??
+            'Payment could not be verified. If money was deducted, contact support with ID ${res.paymentId}.');
+      }
+
+      await SupabaseService.instance.refreshLibrary();
+      // If this library was referred by someone, credit their referral now.
+      await Repo.instance.creditReferralFor(lib.id);
+      Repo.revision.value++;
+      if (!mounted) return;
+      setState(() {});
+      _toast('${plan.name} (${_cycle.label}) activated 🎉', ok: true);
+    } on FunctionException catch (e) {
+      final d = e.details;
+      final msg = d is Map ? d['message']?.toString() : null;
+      if (mounted) {
+        _toast(msg ??
+            (e.status == 404
+                ? 'Online payment is not set up yet (deploy the "payments" function in Supabase).'
+                : 'Payment failed (${e.status}).'));
+      }
+    } catch (e) {
+      if (mounted) {
+        _toast(e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override

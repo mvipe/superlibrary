@@ -1,24 +1,29 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
 import '../../theme/app_colors.dart';
 import '../../models/models.dart';
 import '../../data/repo.dart';
 import '../../services/razorpay_service.dart';
-import '../../config/razorpay_config.dart';
+import '../../services/supabase_service.dart';
+import '../../services/access_control.dart';
 import '../../widgets/common.dart';
+import '../settings/payment_settings_screen.dart';
 
-Future<bool?> showCollectFee(BuildContext context) {
+/// Collect a fee. Pass [member] to open it pre-filled for that member.
+Future<bool?> showCollectFee(BuildContext context, {Member? member}) {
   return showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (_) => const _CollectFee(),
+    builder: (_) => _CollectFee(initial: member),
   );
 }
 
 class _CollectFee extends StatefulWidget {
-  const _CollectFee();
+  final Member? initial;
+  const _CollectFee({this.initial});
 
   @override
   State<_CollectFee> createState() => _CollectFeeState();
@@ -26,17 +31,56 @@ class _CollectFee extends StatefulWidget {
 
 class _CollectFeeState extends State<_CollectFee> {
   final _amount = TextEditingController(text: '500');
+  /// Why the fine is charged / any remark — saved on the payment and printed
+  /// on the receipt.
+  final _remark = TextEditingController();
   Member? _member;
   PaymentType _type = PaymentType.membership;
   String _method = 'cash';
   bool _saving = false;
   List<Shift> _plans = [];
+  double _outstanding = 0;
+  FeeSummary? _fee;
+  final _rupeeFmt =
+      NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+
+  bool get _rzpConnected =>
+      SupabaseService.instance.library?.hasRazorpay ?? false;
 
   @override
   void initState() {
     super.initState();
     Repo.instance.shifts().then((p) {
       if (mounted) setState(() => _plans = p);
+    });
+    final m = widget.initial;
+    if (m != null) {
+      _member = m;
+      Future.microtask(() => _selectMember(m));
+    }
+  }
+
+  Future<void> _selectMember(Member m) async {
+    if (!mounted) return;
+    setState(() => _member = m);
+    final dues = await Repo.instance.outstandingFor(m.id);
+    final plans = _plans.isEmpty ? await Repo.instance.shifts() : _plans;
+    if (!mounted) return;
+    // Fee rows + months used since the plan ran out (fee engine).
+    final sum = Repo.summarize(m, Repo.monthlyFeeFor(m, plans), dues);
+    final owed = sum.dues;
+    setState(() {
+      _fee = sum;
+      _outstanding = owed;
+      if (_type == PaymentType.membership) {
+        if (owed > 0) {
+          // Default to clearing what they owe.
+          _amount.text = owed.toStringAsFixed(0);
+        } else if (sum.monthlyFee > 0) {
+          // Default to exactly one month of the member's selected plans.
+          _amount.text = sum.monthlyFee.toStringAsFixed(0);
+        }
+      }
     });
   }
 
@@ -52,19 +96,13 @@ class _CollectFeeState extends State<_CollectFee> {
       searchHint: 'Search by name, ID or phone',
     );
     if (m == null) return;
-    setState(() {
-      _member = m;
-      // Auto-fill the amount from the member's plan fee when available.
-      if (m.plan != null && _type == PaymentType.membership) {
-        final match = _plans.where((p) => p.name == m.plan);
-        if (match.isNotEmpty) _amount.text = match.first.fee.toStringAsFixed(0);
-      }
-    });
+    await _selectMember(m);
   }
 
   @override
   void dispose() {
     _amount.dispose();
+    _remark.dispose();
     super.dispose();
   }
 
@@ -75,17 +113,32 @@ class _CollectFeeState extends State<_CollectFee> {
           content: Text('Select a member and enter a valid amount')));
       return;
     }
+    if (_type == PaymentType.fine && _remark.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Write why this fine is charged (e.g. Late book return)')));
+      return;
+    }
     setState(() => _saving = true);
 
     if (_method == 'razorpay') {
+      final lib = SupabaseService.instance.library;
+      if (!_rzpConnected) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Connect your Razorpay account first '
+                '(Master → Payment Settings).')));
+        return;
+      }
       final result = await RazorpayService.instance.checkout(
         amount: amount,
         memberName: _member!.name,
         description: _type == PaymentType.membership
             ? 'Membership Fee'
-            : 'Library Fine',
+            : 'Library Fine — ${_remark.text.trim()}',
         contact: _member!.phone,
         email: _member!.email,
+        keyId: lib?.razorpayKeyId,
+        businessName: lib?.name,
       );
       if (!result.success) {
         if (!mounted) return;
@@ -97,18 +150,22 @@ class _CollectFeeState extends State<_CollectFee> {
     }
 
     try {
-      final p = Repo.instance.newPayment(
+      // Clears the member's pending / overdue dues first, then records any
+      // extra as a new payment — so Cash really settles what they owe.
+      await Repo.instance.collectPayment(
         member: _member!,
-        type: _type,
         amount: amount,
-        status: PaymentStatus.paid,
         method: _method,
+        type: _type,
+        note: _remark.text.trim(),
       );
-      await Repo.instance.addPayment(p);
       if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
       Navigator.pop(context, true);
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Payment collected successfully')));
+      messenger.showSnackBar(SnackBar(
+          content: Text(
+              '${_rupeeFmt.format(amount)} collected (${_method.toUpperCase()}) '
+              'from ${_member!.name}')));
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -161,6 +218,41 @@ class _CollectFeeState extends State<_CollectFee> {
                 icon: Icons.expand_more_rounded,
                 onTap: _pickMember,
               ),
+              if (_member != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: _outstanding > 0
+                        ? AppColors.dangerBg
+                        : AppColors.successBg,
+                    borderRadius: BorderRadius.circular(AppColors.rMd),
+                  ),
+                  child: Text(
+                      _outstanding > 0
+                          ? 'Due: ${_rupeeFmt.format(_outstanding)}'
+                              '${(_fee?.monthsOwed ?? 0) > 0 ? ' (incl. ${_fee!.monthsOwed} month${_fee!.monthsOwed == 1 ? '' : 's'} since plan ended)' : ''}'
+                              ' — this payment clears it first. Anything extra '
+                              'extends the plan (Advance).'
+                          : (_fee?.state == FeeState.advance
+                              ? 'Advance ${_rupeeFmt.format(_fee!.advance)} • paid till '
+                                  '${_fee!.paidTill == null ? 'credit for your plan' : DateFormat('d MMM yyyy').format(_fee!.paidTill!)}. '
+                                  'This payment extends it further.'
+                              : _fee?.paidTill != null
+                                  ? 'No pending dues • paid till '
+                                      '${DateFormat('d MMM yyyy').format(_fee!.paidTill!)}. '
+                                      'Paying now extends the plan (Advance).'
+                                  : 'No pending dues'),
+                      style: GoogleFonts.lexend(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: _outstanding > 0
+                              ? AppColors.danger
+                              : AppColors.success)),
+                ),
+              ],
               const SizedBox(height: 16),
               _label('Type'),
               const SizedBox(height: 8),
@@ -183,6 +275,53 @@ class _CollectFeeState extends State<_CollectFee> {
                 decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.currency_rupee_rounded, size: 18)),
               ),
+              if (_type == PaymentType.membership &&
+                  (_fee?.monthlyFee ?? 0) > 0) ...[
+                const SizedBox(height: 5),
+                Text(
+                    'Plan / batch fee: ${_rupeeFmt.format(_fee!.monthlyFee)} per month. '
+                    'You can collect a partial or multiple months; extra is kept as advance.',
+                    style: GoogleFonts.lexend(
+                        fontSize: 11.5, color: AppColors.inkSoft)),
+              ],
+              const SizedBox(height: 16),
+              _label(_type == PaymentType.fine
+                  ? 'Reason for fine *'
+                  : 'Remark (optional)'),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _remark,
+                textCapitalization: TextCapitalization.sentences,
+                maxLines: 2,
+                minLines: 1,
+                decoration: InputDecoration(
+                  hintText: _type == PaymentType.fine
+                      ? 'e.g. Late return of book, damaged seat, lost ID card'
+                      : 'e.g. Paid by father, part payment',
+                  prefixIcon: const Icon(Icons.edit_note_rounded, size: 20),
+                ),
+              ),
+              if (_type == PaymentType.fine) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final q in const [
+                      'Late book return',
+                      'Book damaged',
+                      'Book lost',
+                      'Late fee payment',
+                      'Rule violation',
+                    ])
+                      ActionChip(
+                        label: Text(q,
+                            style: GoogleFonts.lexend(fontSize: 11.5)),
+                        onPressed: () => setState(() => _remark.text = q),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 16),
               _label('Payment Method'),
               const SizedBox(height: 8),
@@ -192,16 +331,53 @@ class _CollectFeeState extends State<_CollectFee> {
                       () => setState(() => _method = 'cash'),
                       icon: Icons.payments_rounded),
                   const SizedBox(width: 8),
+                  _choice('UPI', _method == 'upi',
+                      () => setState(() => _method = 'upi'),
+                      icon: Icons.qr_code_rounded),
+                  const SizedBox(width: 8),
                   _choice('Razorpay', _method == 'razorpay',
                       () => setState(() => _method = 'razorpay'),
                       icon: Icons.account_balance_wallet_rounded),
                 ],
               ),
-              if (_method == 'razorpay' && !RazorpayConfig.isConfigured) ...[
+              if (_method == 'upi') ...[
                 const SizedBox(height: 8),
-                Text('Add your Razorpay key in razorpay_config.dart to enable.',
+                Text('Use this when the member paid to your UPI directly.',
                     style: GoogleFonts.lexend(
-                        fontSize: 11.5, color: AppColors.warning)),
+                        fontSize: 11.5, color: AppColors.inkSoft)),
+              ],
+              if (_method == 'razorpay' && !_rzpConnected) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.warningBg,
+                    borderRadius: BorderRadius.circular(AppColors.rMd),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                            'Razorpay is not connected. Connect your own '
+                            'account so fees go straight to you.',
+                            style: GoogleFonts.lexend(
+                                fontSize: 12, color: AppColors.ink)),
+                      ),
+                      if (isOwner)
+                        TextButton(
+                          onPressed: () async {
+                            await Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                    builder: (_) =>
+                                        const PaymentSettingsScreen()));
+                            if (mounted) setState(() {});
+                          },
+                          child: const Text('Connect'),
+                        ),
+                    ],
+                  ),
+                ),
               ],
               const SizedBox(height: 24),
               ElevatedButton(
@@ -246,13 +422,17 @@ class _CollectFeeState extends State<_CollectFee> {
                 Icon(icon,
                     size: 16,
                     color: sel ? Colors.white : AppColors.inkSoft),
-                const SizedBox(width: 6),
+                const SizedBox(width: 5),
               ],
-              Text(label,
-                  style: GoogleFonts.lexend(
-                      color: sel ? Colors.white : AppColors.inkSoft,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13.5)),
+              Flexible(
+                child: Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.lexend(
+                        color: sel ? Colors.white : AppColors.inkSoft,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13)),
+              ),
             ],
           ),
         ),

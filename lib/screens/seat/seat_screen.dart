@@ -6,6 +6,8 @@ import '../../models/models.dart';
 import '../../data/repo.dart';
 import '../../services/supabase_service.dart';
 import '../../widgets/common.dart';
+import '../../widgets/add_seats_dialog.dart';
+import '../../services/access_control.dart';
 
 class SeatScreen extends StatefulWidget {
   const SeatScreen({super.key});
@@ -20,12 +22,34 @@ class _SeatScreenState extends State<SeatScreen> {
   bool _loading = true;
   List<SeatAllotment> _allot = [];
 
-  int get _totalSeats => SupabaseService.instance.library?.totalSeats ?? 30;
+  int get _totalSeats =>
+      SupabaseService.instance.library?.effectiveTotalSeats ?? 30;
 
   @override
   void initState() {
     super.initState();
     _init();
+    Repo.revision.addListener(_onChanged);
+  }
+
+  @override
+  void dispose() {
+    Repo.revision.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  // A member saved with a seat elsewhere shows up here right away.
+  void _onChanged() {
+    if (mounted) _loadAllot();
+  }
+
+  Future<void> _addSeats() async {
+    final total = await showAddSeatsDialog(context);
+    if (total != null && mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Seats updated — $total seats in total')));
+    }
   }
 
   Future<void> _init() async {
@@ -38,6 +62,7 @@ class _SeatScreenState extends State<SeatScreen> {
   }
 
   Future<void> _loadAllot() async {
+    if (!mounted) return;
     setState(() => _loading = true);
     // Load ALL allotments (every shift) so we can honour Full-Day conflicts.
     final a = await Repo.instance.allSeatAllotments();
@@ -90,8 +115,8 @@ class _SeatScreenState extends State<SeatScreen> {
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text(
-                  'Seat S-$seatNo is not available for $_shift (already booked).')));
+              backgroundColor: AppColors.danger,
+              content: Text(e.toString().replaceFirst('Exception: ', ''))));
         }
       }
     }
@@ -141,7 +166,10 @@ class _SeatScreenState extends State<SeatScreen> {
             const SizedBox(height: 18),
             Row(
               children: [
-                Avatar(name: a.memberName, radius: 22),
+                Avatar(
+                    name: a.memberName,
+                    url: Repo.instance.photoOf(a.memberId),
+                    radius: 22),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(a.memberName,
@@ -154,8 +182,8 @@ class _SeatScreenState extends State<SeatScreen> {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.danger),
+                style:
+                    ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
                 onPressed: () async {
                   Navigator.pop(context);
                   await Repo.instance.freeSeat(a.id);
@@ -196,6 +224,16 @@ class _SeatScreenState extends State<SeatScreen> {
         leading: IconButton(
             icon: const Icon(Icons.arrow_back_rounded),
             onPressed: () => Navigator.pop(context)),
+        actions: [
+          if (isOwner)
+            Padding(
+              padding: const EdgeInsets.only(right: 14),
+              child: PillButton(
+                  icon: Icons.add_rounded,
+                  label: 'Add Seats',
+                  onTap: _addSeats),
+            ),
+        ],
       ),
       body: Column(
         children: [
@@ -241,8 +279,7 @@ class _SeatScreenState extends State<SeatScreen> {
                       color: active ? AppColors.primary : AppColors.card,
                       borderRadius: BorderRadius.circular(AppColors.rMd),
                       border: Border.all(
-                          color:
-                              active ? AppColors.primary : AppColors.border),
+                          color: active ? AppColors.primary : AppColors.border),
                     ),
                     child: Text(s.name,
                         style: GoogleFonts.lexend(
@@ -273,8 +310,7 @@ class _SeatScreenState extends State<SeatScreen> {
           Expanded(
             child: _loading
                 ? Center(
-                    child:
-                        CircularProgressIndicator(color: AppColors.primary))
+                    child: CircularProgressIndicator(color: AppColors.primary))
                 : GridView.builder(
                     padding: const EdgeInsets.fromLTRB(18, 8, 18, 100),
                     itemCount: _totalSeats,
@@ -315,8 +351,7 @@ class _SeatScreenState extends State<SeatScreen> {
               alignment: Alignment.topLeft,
               child: Container(
                 margin: const EdgeInsets.all(5),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                 decoration: BoxDecoration(
                     color: bg,
                     borderRadius: BorderRadius.circular(AppColors.rSm)),
@@ -363,8 +398,8 @@ class _SeatScreenState extends State<SeatScreen> {
         ),
       );
 
-  Widget _divider() =>
-      Container(width: 1, height: 34, color: Colors.white.withValues(alpha: 0.25));
+  Widget _divider() => Container(
+      width: 1, height: 34, color: Colors.white.withValues(alpha: 0.25));
 
   Widget _legend(Color c, String label) => Row(
         children: [
@@ -375,8 +410,8 @@ class _SeatScreenState extends State<SeatScreen> {
                   color: c, borderRadius: BorderRadius.circular(3))),
           const SizedBox(width: 5),
           Text(label,
-              style: GoogleFonts.lexend(
-                  fontSize: 11.5, color: AppColors.inkSoft)),
+              style:
+                  GoogleFonts.lexend(fontSize: 11.5, color: AppColors.inkSoft)),
         ],
       );
 }
@@ -439,8 +474,7 @@ class _MemberPickerState extends State<_MemberPicker> {
             height: 320,
             child: list.isEmpty
                 ? const EmptyState(
-                    icon: Icons.person_off_rounded,
-                    title: 'No members found')
+                    icon: Icons.person_off_rounded, title: 'No members found')
                 : ListView.separated(
                     itemCount: list.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -451,7 +485,7 @@ class _MemberPickerState extends State<_MemberPicker> {
                         onTap: () => Navigator.pop(context, m),
                         child: Row(
                           children: [
-                            Avatar(name: m.name, radius: 20),
+                            Avatar(name: m.name, url: m.photoUrl, radius: 20),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(

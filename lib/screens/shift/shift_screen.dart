@@ -132,6 +132,46 @@ class _ShiftScreenState extends State<ShiftScreen> {
     );
   }
 
+  /// "06:00 AM" -> TimeOfDay (null when it can't be read).
+  static TimeOfDay? _parseTime(String v) {
+    final m = RegExp(r'^\s*(\d{1,2}):(\d{2})\s*([AaPp][Mm])?\s*$').firstMatch(v);
+    if (m == null) return null;
+    var h = int.parse(m.group(1)!);
+    final min = int.parse(m.group(2)!);
+    final ap = m.group(3)?.toUpperCase();
+    if (ap == 'PM' && h < 12) h += 12;
+    if (ap == 'AM' && h == 12) h = 0;
+    if (h > 23 || min > 59) return null;
+    return TimeOfDay(hour: h, minute: min);
+  }
+
+  static String _formatTime(TimeOfDay t) {
+    final h12 = t.hourOfPeriod == 0 ? 12 : t.hourOfPeriod;
+    return '${h12.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')} '
+        '${t.period == DayPeriod.am ? 'AM' : 'PM'}';
+  }
+
+  /// Tap to pick a time with the clock — no typing.
+  Widget _timeField(
+      BuildContext ctx, TextEditingController c, String hint) {
+    return TextField(
+      controller: c,
+      readOnly: true,
+      decoration: InputDecoration(
+        hintText: hint,
+        prefixIcon: const Icon(Icons.schedule_rounded, size: 20),
+      ),
+      onTap: () async {
+        final picked = await showTimePicker(
+          context: ctx,
+          initialTime: _parseTime(c.text) ??
+              const TimeOfDay(hour: 9, minute: 0),
+        );
+        if (picked != null) c.text = _formatTime(picked);
+      },
+    );
+  }
+
   Future<bool?> _showForm({Shift? existing}) {
     final nameC = TextEditingController(text: existing?.name ?? '');
     final startC = TextEditingController(text: existing?.startTime ?? '');
@@ -166,23 +206,17 @@ class _ShiftScreenState extends State<ShiftScreen> {
                   hintText: 'Shift name (e.g. Morning)'),
             ),
             const SizedBox(height: 12),
+            Text('Timing',
+                style: GoogleFonts.lexend(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                    color: AppColors.inkSoft)),
+            const SizedBox(height: 8),
             Row(
               children: [
-                Expanded(
-                  child: TextField(
-                    controller: startC,
-                    decoration:
-                        const InputDecoration(hintText: 'Start (06:00 AM)'),
-                  ),
-                ),
+                Expanded(child: _timeField(ctx, startC, 'Start time')),
                 const SizedBox(width: 12),
-                Expanded(
-                  child: TextField(
-                    controller: endC,
-                    decoration:
-                        const InputDecoration(hintText: 'End (12:00 PM)'),
-                  ),
-                ),
+                Expanded(child: _timeField(ctx, endC, 'End time')),
               ],
             ),
             const SizedBox(height: 12),

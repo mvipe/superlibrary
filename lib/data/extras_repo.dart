@@ -191,6 +191,25 @@ class ExtrasRepo {
       return;
     }
 
+    // Settle through the same path as Collect Fee, so the member's pending /
+    // overdue dues are cleared instead of a duplicate "paid" row being added
+    // next to an untouched pending one.
+    final match = r.memberId == null
+        ? const <Member>[]
+        : (await Repo.instance.members())
+            .where((m) => m.id == r.memberId)
+            .toList();
+    if (match.isNotEmpty) {
+      await Repo.instance.collectPayment(
+          member: match.first, amount: r.amount, method: r.method);
+      await _c.from('payment_requests').update({
+        'status': 'collected',
+        'settled_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', r.id);
+      Repo.revision.value++;
+      return;
+    }
+
     await _c.from('payments').insert({
       'library_id': _lib,
       'member_id': r.memberId,
@@ -200,7 +219,7 @@ class ExtrasRepo {
       'amount': r.amount,
       'status': 'paid',
       'method': r.method,
-      'paid_at': DateTime.now().toIso8601String(),
+      'paid_at': DateTime.now().toUtc().toIso8601String(),
     });
 
     if (r.memberId != null) {
@@ -221,7 +240,7 @@ class ExtrasRepo {
 
     await _c.from('payment_requests').update({
       'status': 'collected',
-      'settled_at': DateTime.now().toIso8601String(),
+      'settled_at': DateTime.now().toUtc().toIso8601String(),
     }).eq('id', r.id);
 
     Repo.revision.value++;

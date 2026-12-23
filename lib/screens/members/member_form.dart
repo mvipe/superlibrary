@@ -9,7 +9,6 @@ import '../../models/models.dart';
 import '../../data/repo.dart';
 import '../../widgets/common.dart';
 
-const double _kEnrollmentFee = 200;
 const _kPaymentMethods = ['Cash', 'UPI', 'Card', 'Razorpay', 'Bank Transfer'];
 
 /// Opens the full-screen member add/edit form. Returns true if saved.
@@ -42,6 +41,8 @@ class _MemberFormState extends State<_MemberForm> {
   final _seat = TextEditingController();
   final _paid = TextEditingController();
   final _discount = TextEditingController();
+  /// Optional one-time enrollment fee (blank = none).
+  final _enrollment = TextEditingController();
   final _email = TextEditingController();
   final _homePhone = TextEditingController();
   final _father = TextEditingController();
@@ -56,8 +57,17 @@ class _MemberFormState extends State<_MemberForm> {
   String _gender = 'male';
   bool _isVip = false;
   MemberStatus _status = MemberStatus.active;
-  String? _plan;
+  /// Every plan (shift) the member takes — one or more.
+  final List<String> _planList = [];
+  String? get _plan =>
+      _planList.isEmpty ? null : _planList.join(Member.planSeparator);
+  /// Fee per month for all selected plans together.
   double _planFee = 0;
+  /// How many months this membership is for.
+  int _months = 1;
+  static const _monthOptions = [1, 2, 3, 6, 12];
+  /// Editing: what the member still owes, from their unpaid payments.
+  double? _owed;
   String? _paymentMethod;
   String _discountType = 'flat'; // flat | percent
   final Set<String> _selectedTaxIds = {};
@@ -88,7 +98,9 @@ class _MemberFormState extends State<_MemberForm> {
     _code.text = e?.memberCode ?? widget.suggestedCode ?? '';
     _name.text = e?.name ?? '';
     _address.text = e?.address ?? '';
-    _phone.text = e?.phone.replaceAll(RegExp(r'[^0-9]'), '') ?? '';
+    // only the 10-digit number — the "+91" is shown separately (saving the
+    // full "91…" here used to add one more 91 on every edit)
+    _phone.text = phone10(e?.phone ?? '');
     _seat.text = e?.seatNo ?? '';
     _email.text = e?.email ?? '';
     _homePhone.text = e?.homePhone ?? '';
@@ -102,7 +114,12 @@ class _MemberFormState extends State<_MemberForm> {
     _gender = e?.gender ?? 'male';
     _isVip = e?.isVip ?? false;
     _status = e?.status ?? MemberStatus.active;
-    _plan = e?.plan;
+    _planList.addAll(e?.planNames ?? const []);
+    if (e?.startDate != null && e?.expiresAt != null) {
+      final days = e!.expiresAt!.difference(e.startDate!).inDays;
+      final m = (days / 30).round();
+      _months = _monthOptions.contains(m) ? m : 1;
+    }
     _paymentMethod = e?.paymentMethod;
     _startDate = e?.startDate ?? DateTime.now();
     _billDate = e?.billDate ?? DateTime.now();
@@ -152,21 +169,22 @@ class _MemberFormState extends State<_MemberForm> {
       Repo.instance.shifts(),
       Repo.instance.taxes(),
     ]);
+    if (_isEdit) {
+      final open = await Repo.instance.outstandingFor(widget.existing!.id);
+      _owed = open.fold<double>(0, (s, p) => s + p.amount);
+    }
     if (!mounted) return;
     setState(() {
       _plans = results[0] as List<Shift>;
       _taxes = results[1] as List<Tax>;
-      if (_plan != null) {
-        final m = _plans.where((p) => p.name == _plan);
-        if (m.isNotEmpty) _planFee = m.first.fee;
-      }
+      _planFee = _feeFor(_planList);
     });
   }
 
   @override
   void dispose() {
     for (final c in [
-      _code, _name, _address, _phone, _seat, _paid, _discount, _email,
+      _code, _name, _address, _phone, _seat, _paid, _discount, _enrollment, _email,
       _homePhone, _father, _uniqueId, _institute, _course, _remark,
       _batchStart, _batchEnd
     ]) {
@@ -177,38 +195,146 @@ class _MemberFormState extends State<_MemberForm> {
 
   // ---- computed totals ---------------------------------------------------
   DateTime get _expiry =>
-      DateTime(_startDate.year, _startDate.month + 1, _startDate.day);
+      DateTime(_startDate.year, _startDate.month + _months, _startDate.day);
+  double get _planTotal => _planFee * _months;
+  double _feeFor(List<String> names) => _plans
+      .where((p) => names.contains(p.name))
+      .fold<double>(0, (s, p) => s + p.fee);
+  /// Seat slots this member's seat is booked under.
+  List<String> get _seatShifts => (_isVip || _planList.isEmpty ||
+          _planList.contains('Full Day'))
+      ? const ['Full Day']
+      : List<String>.of(_planList);
   double get _discountVal => double.tryParse(_discount.text.trim()) ?? 0;
+  double get _enrollmentFee =>
+      _isEdit ? 0 : (double.tryParse(_enrollment.text.trim()) ?? 0);
   double get _discountAmount =>
-      _discountType == 'percent' ? _planFee * _discountVal / 100 : _discountVal;
+      _discountType == 'percent' ? _planTotal * _discountVal / 100 : _discountVal;
   double get _taxPct => _taxes
       .where((t) => _selectedTaxIds.contains(t.id))
       .fold<double>(0, (s, t) => s + t.percent);
   double get _taxable =>
-      (_planFee + _kEnrollmentFee - _discountAmount).clamp(0, 1 << 31).toDouble();
+      (_planTotal + _enrollmentFee - _discountAmount)
+          .clamp(0, 1 << 31)
+          .toDouble();
   double get _taxAmount => _taxable * _taxPct / 100;
   double get _total => _taxable + _taxAmount;
   double get _paidVal => double.tryParse(_paid.text.trim()) ?? 0;
-  double get _due => (_total - _paidVal).clamp(0, 1 << 31).toDouble();
+  /// New member: what is left of the bill. Editing: the member's current due
+  /// minus anything collected now (fees are added through Collect Fee).
+  double get _due => _isEdit
+      ? ((_owed ?? widget.existing!.dueAmount) - _paidVal)
+          .clamp(0, 1 << 31)
+          .toDouble()
+      : (_total - _paidVal).clamp(0, 1 << 31).toDouble();
 
+  /// Pick one or more plans (e.g. Morning + Evening).
   Future<void> _pickPlan() async {
     if (_plans.isEmpty) {
       _snack('No plans yet. Create them in Plans & Shifts first.');
       return;
     }
-    final picked = await showSearchablePicker<Shift>(
-      context,
-      title: 'Select plan',
-      items: _plans,
-      label: (s) => s.name,
-      subtitle: (s) => '${s.startTime} – ${s.endTime} • ${_rupee.format(s.fee)}',
-      searchHint: 'Search plan',
+    final picked = Set<String>.of(_planList);
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.card,
+      shape: const RoundedRectangleBorder(
+          borderRadius:
+              BorderRadius.vertical(top: Radius.circular(AppColors.rXl))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final fee = _feeFor(picked.toList());
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.75),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
+                    child: Text('Select plan(s)',
+                        style: GoogleFonts.lexend(
+                            fontWeight: FontWeight.w800, fontSize: 18)),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                    child: Text(
+                        'Tick more than one to give the member several shifts.',
+                        style: GoogleFonts.lexend(
+                            fontSize: 12.5, color: AppColors.inkSoft)),
+                  ),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: _plans.map((p) {
+                        final on = picked.contains(p.name);
+                        // Full Day covers every shift — the rest are disabled
+                        final covered = picked.contains('Full Day') &&
+                            p.name != 'Full Day';
+                        return CheckboxListTile(
+                          value: covered ? null : on,
+                          tristate: covered,
+                          enabled: !covered,
+                          activeColor: AppColors.primary,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          title: Text(p.name,
+                              style: GoogleFonts.lexend(
+                                  fontWeight: FontWeight.w600)),
+                          subtitle: Text(
+                              covered
+                                  ? 'Included in Full Day'
+                                  : '${p.startTime} – ${p.endTime}',
+                              style: GoogleFonts.lexend(
+                                  fontSize: 12, color: AppColors.inkSoft)),
+                          secondary: Text(_rupee.format(p.fee),
+                              style: GoogleFonts.lexend(
+                                  fontWeight: FontWeight.w700)),
+                          onChanged: covered
+                              ? null
+                              : (v) => setSheet(() {
+                                    if (v == true && p.name == 'Full Day') {
+                                      picked
+                                        ..clear()
+                                        ..add('Full Day');
+                                    } else if (v == true) {
+                                      picked.add(p.name);
+                                    } else {
+                                      picked.remove(p.name);
+                                    }
+                                  }),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                    child: ElevatedButton(
+                      onPressed: picked.isEmpty
+                          ? null
+                          : () => Navigator.pop(ctx, true),
+                      child: Text(picked.isEmpty
+                          ? 'Select at least one plan'
+                          : 'Use ${picked.length} plan${picked.length == 1 ? '' : 's'} • ${_rupee.format(fee)}/month'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
     );
-    if (picked != null) {
+    if (ok == true) {
       setState(() {
-        _plan = picked.name;
-        _planFee = picked.fee;
-        _paid.text = _total.toStringAsFixed(0); // default: full payment
+        // keep the order the owner created the plans in
+        _planList
+          ..clear()
+          ..addAll(_plans.map((p) => p.name).where(picked.contains));
+        _planFee = _feeFor(_planList);
+        if (!_isEdit) _paid.text = _total.toStringAsFixed(0);
       });
     }
   }
@@ -234,9 +360,48 @@ class _MemberFormState extends State<_MemberForm> {
   void _snack(String m) => ScaffoldMessenger.of(context)
       .showSnackBar(SnackBar(content: Text(m)));
 
+  /// Blocking popup for validation problems the owner must fix.
+  Future<void> _popup(String title, String message) => showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: AppColors.card,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppColors.rLg)),
+          icon: const Icon(Icons.error_outline_rounded,
+              color: AppColors.danger, size: 34),
+          title: Text(title,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.lexend(
+                  fontWeight: FontWeight.w800, fontSize: 18)),
+          content: Text(message,
+              textAlign: TextAlign.center,
+              style:
+                  GoogleFonts.lexend(fontSize: 14, color: AppColors.inkSoft)),
+          actions: [
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              ),
+            ),
+          ],
+        ),
+      );
+
   Future<void> _save() async {
+    if (_code.text.trim().isEmpty) {
+      await _popup('Member ID required', 'Please enter a Member ID.');
+      return;
+    }
     if (_name.text.trim().isEmpty) {
       _snack('Please enter a name');
+      return;
+    }
+    final bs = _parseBatchDate(_batchStart.text);
+    final be = _parseBatchDate(_batchEnd.text);
+    if (bs != null && be != null && be.isBefore(bs)) {
+      _snack('Batch end date cannot be before the start date');
       return;
     }
     if (!_isVip && _plan == null) {
@@ -244,9 +409,43 @@ class _MemberFormState extends State<_MemberForm> {
       return;
     }
     setState(() => _saving = true);
+
+    // ---- uniqueness checks (Member ID + Seat) -------------------------
+    final exceptId = _isEdit ? widget.existing!.id : null;
     try {
-      final phone = _phone.text.trim().isEmpty ? '' : '+91 ${_phone.text.trim()}';
-      final base = Member(
+      if (await Repo.instance
+          .memberCodeExists(_code.text.trim(), exceptId: exceptId)) {
+        if (!mounted) return;
+        setState(() => _saving = false);
+        await _popup('Member ID already exists',
+            'Member ID "${_code.text.trim()}" is already given to another '
+                'member. Please use a different ID.');
+        return;
+      }
+      final seatNo = int.tryParse(_seat.text.trim());
+      if (seatNo != null && seatNo > 0) {
+        final holder = await Repo.instance
+            .seatHolderAny(seatNo, _seatShifts, exceptMemberId: exceptId);
+        if (holder != null) {
+          if (!mounted) return;
+          setState(() => _saving = false);
+          await _popup('Seat already allotted',
+              'Seat $seatNo is already allotted to $holder. '
+                  'Please choose another seat.');
+          return;
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      _snack('Could not check Member ID / seat: $e');
+      return;
+    }
+
+    try {
+      final ph = phone10(_phone.text);
+      final phone = ph.isEmpty ? '' : '+91 $ph';
+      final draft = Member(
         id: _isEdit
             ? widget.existing!.id
             : DateTime.now().microsecondsSinceEpoch.toString(),
@@ -267,7 +466,16 @@ class _MemberFormState extends State<_MemberForm> {
         startDate: _isVip ? null : _startDate,
         billDate: _billDate,
         paymentMethod: _paymentMethod,
-        dueAmount: _isVip ? 0 : _due,
+        // Editing never changes what is owed here — that comes from the
+        // member's unpaid payments (Collect Fee / "Collect Now" below).
+        dueAmount: _isVip
+            ? 0
+            : (_isEdit
+                // keep credit (negative due = paid ahead) when nothing is owed
+                ? (((_owed ?? 0) <= 0 && widget.existing!.dueAmount < 0)
+                    ? widget.existing!.dueAmount
+                    : (_owed ?? widget.existing!.dueAmount))
+                : _due),
         dueReminder: _dueReminder,
         dob: _dob,
         homePhone: _homePhone.text.trim(),
@@ -280,22 +488,36 @@ class _MemberFormState extends State<_MemberForm> {
         batchEnd: _batchEnd.text.trim(),
         remark: _remark.text.trim(),
       );
+      // Save the real status (a renewed plan turns Expired back to Active).
+      final base = draft.copyWith(status: draft.effectiveStatus);
+
+      final seatNo = int.tryParse(_seat.text.trim());
+      final seatShifts = _seatShifts;
 
       if (_isEdit) {
         await Repo.instance.updateMember(base);
+        // Seat chart follows the member: moves / frees / books as needed.
+        await Repo.instance.syncMemberSeat(base, seatNo, seatShifts);
+        // Anything entered in "Collect Now" is collected against their dues.
+        if (!_isVip && _paidVal > 0) {
+          await Repo.instance.collectPayment(
+            member: base,
+            amount: _paidVal,
+            method: (_paymentMethod ?? 'cash').toLowerCase(),
+          );
+        }
         if (mounted) Navigator.pop(context, true);
         return;
       }
 
       final saved = await Repo.instance.addMember(base);
 
-      // Auto-book seat for the chosen plan.
-      final seatNo = int.tryParse(_seat.text.trim());
-      if (seatNo != null && seatNo > 0 && _plan != null && !_isVip) {
+      // Auto-book the seat in Seat Management — no second manual allotment.
+      if (seatNo != null && seatNo > 0) {
         try {
-          await Repo.instance.allotSeat(seatNo, _plan!, saved);
+          await Repo.instance.syncMemberSeat(saved, seatNo, seatShifts);
         } catch (_) {
-          _snack('Member added, but seat $seatNo is already taken for $_plan.');
+          _snack('Member added, but seat $seatNo could not be booked.');
         }
       }
 
@@ -589,7 +811,7 @@ class _MemberFormState extends State<_MemberForm> {
           ],
         ),
       ),
-      _labeled('Seat No (auto-books for the plan)', _tf(_seat, 'e.g. 12',
+      _labeled('Seat No (auto-allotted in Seat Management)', _tf(_seat, 'e.g. 12',
           keyboard: TextInputType.number,
           formatters: [FilteringTextInputFormatter.digitsOnly])),
     ]);
@@ -633,9 +855,46 @@ class _MemberFormState extends State<_MemberForm> {
 
   Widget _planCard() {
     return _card('Plan Details *', Icons.tune_rounded, [
-      _labeled('Plan',
-          PickerField(hint: 'Select Plan', value: _plan, onTap: _pickPlan)),
-      _labeled('Plan Amount', _readonly(_rupee.format(_planFee))),
+      _labeled('Plan(s)',
+          PickerField(
+              hint: 'Select one or more plans',
+              value: _plan,
+              onTap: _pickPlan)),
+      _labeled(
+          'Duration',
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _monthOptions.map((m) {
+              final sel = _months == m;
+              return GestureDetector(
+                onTap: () => setState(() {
+                  _months = m;
+                  if (!_isEdit) _paid.text = _total.toStringAsFixed(0);
+                }),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: sel ? AppColors.primary : AppColors.card,
+                    borderRadius: BorderRadius.circular(AppColors.rMd),
+                    border: Border.all(
+                        color: sel ? AppColors.primary : AppColors.border),
+                  ),
+                  child: Text(m == 12 ? '1 year' : '$m month${m == 1 ? '' : 's'}',
+                      style: GoogleFonts.lexend(
+                          color: sel ? Colors.white : AppColors.inkSoft,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12.5)),
+                ),
+              );
+            }).toList(),
+          )),
+      _labeled(
+          'Plan Amount',
+          _readonly(_months == 1
+              ? '${_rupee.format(_planFee)} / month'
+              : '${_rupee.format(_planFee)} × $_months months = ${_rupee.format(_planTotal)}')),
       _labeled('Start Date',
           _dateField(_startDate, (d) => setState(() => _startDate = d))),
       _labeled('Expiry Date', _readonly(DateFormat('yyyy-MM-dd').format(_expiry))),
@@ -645,11 +904,19 @@ class _MemberFormState extends State<_MemberForm> {
               hint: 'Select Payment Method',
               value: _paymentMethod,
               onTap: _pickMethod)),
-      _labeled('Paid Amount', _tf(_paid, '0',
+      _labeled(_isEdit ? 'Collect Now (optional)' : 'Paid Amount', _tf(_paid, '0',
           keyboard: TextInputType.number,
           formatters: [FilteringTextInputFormatter.digitsOnly],
           onChanged: (_) => setState(() {}))),
-      _labeled('Enrollment Fee', _readonly(_rupee.format(_kEnrollmentFee))),
+      if (!_isEdit)
+        _labeled(
+            'Enrollment Fee (optional)',
+            _tf(_enrollment, 'Leave blank if none',
+                keyboard: TextInputType.number,
+                formatters: [FilteringTextInputFormatter.digitsOnly],
+                onChanged: (_) => setState(() {
+                      _paid.text = _total.toStringAsFixed(0);
+                    }))),
       _labeled(
           'Discount Type',
           Row(
@@ -708,7 +975,8 @@ class _MemberFormState extends State<_MemberForm> {
             borderRadius: BorderRadius.circular(AppColors.rMd)),
         child: Column(
           children: [
-            _sumRow('Total payable', _rupee.format(_total)),
+            _sumRow(_isEdit ? 'Plan value' : 'Total payable',
+                _rupee.format(_total)),
             const SizedBox(height: 6),
             _sumRow('Due amount', _rupee.format(_due),
                 highlight: _due > 0),
@@ -720,7 +988,11 @@ class _MemberFormState extends State<_MemberForm> {
           _dateField(_dueReminder, (d) => setState(() => _dueReminder = d),
               hint: 'Set reminder date')),
       _labeled('Bill Date',
-          _dateField(_billDate, (d) => setState(() => _billDate = d))),
+          _dateField(_billDate, (d) {
+            final now = DateTime.now();
+            setState(() => _billDate =
+                DateTime(d.year, d.month, d.day, now.hour, now.minute));
+          })),
     ]);
   }
 
@@ -748,11 +1020,11 @@ class _MemberFormState extends State<_MemberForm> {
                 children: [
                   Expanded(
                       child: _labeled(
-                          'Batch Start', _tf(_batchStart, 'e.g. 9:00 AM'))),
+                          'Batch Start Date', _batchDateField(_batchStart, 'Select date'))),
                   const SizedBox(width: 12),
                   Expanded(
                       child: _labeled(
-                          'Batch End', _tf(_batchEnd, 'e.g. 12:00 PM'))),
+                          'Batch End Date', _batchDateField(_batchEnd, 'Select date'))),
                 ],
               ),
               _labeled('Remark', _tf(_remark, 'Remark')),
@@ -814,6 +1086,68 @@ class _MemberFormState extends State<_MemberForm> {
             style: GoogleFonts.lexend(
                 fontWeight: FontWeight.w600, color: AppColors.inkSoft)),
       );
+
+  /// Batch dates are stored as text ("2026-12-18"). Older members may have
+  /// typed something else — that is shown as-is until a date is picked.
+  static DateTime? _parseBatchDate(String v) {
+    final t = v.trim();
+    if (t.isEmpty) return null;
+    return DateTime.tryParse(t) ??
+        (() {
+          try {
+            return DateFormat('d MMM yyyy').parseStrict(t);
+          } catch (_) {
+            return null;
+          }
+        })();
+  }
+
+  /// Tap to pick the batch start / end date from a calendar — no typing.
+  Widget _batchDateField(TextEditingController c, String hint) {
+    final d = _parseBatchDate(c.text);
+    final has = c.text.trim().isNotEmpty;
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppColors.rMd),
+      onTap: () async {
+        final picked = await _pickDate(d);
+        if (picked != null) {
+          setState(() => c.text = DateFormat('yyyy-MM-dd').format(picked));
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+        decoration: BoxDecoration(
+          color: AppColors.card,
+          border: Border.all(color: AppColors.border),
+          borderRadius: BorderRadius.circular(AppColors.rMd),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                  !has
+                      ? hint
+                      : (d != null ? DateFormat('d MMM yyyy').format(d) : c.text),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.lexend(
+                      fontWeight: has ? FontWeight.w600 : FontWeight.w400,
+                      color: has ? AppColors.ink : AppColors.inkFaint)),
+            ),
+            if (has)
+              GestureDetector(
+                onTap: () => setState(() => c.clear()),
+                child: const Icon(Icons.close_rounded,
+                    size: 18, color: AppColors.inkFaint),
+              )
+            else
+              Icon(Icons.calendar_month_rounded,
+                  color: AppColors.primary, size: 20),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _dateField(DateTime? value, ValueChanged<DateTime> onPick,
       {String hint = 'Select date'}) {

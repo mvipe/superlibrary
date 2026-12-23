@@ -14,6 +14,7 @@ import '../../services/location_service.dart';
 import '../../services/supabase_service.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/common.dart';
+import '../../widgets/library_logo.dart';
 
 /// The library's attendance settings: the QR members scan, plus the location
 /// and radius that decide where that scan is accepted.
@@ -125,19 +126,6 @@ class _LibraryQrScreenState extends State<LibraryQrScreen> {
     _reload();
   }
 
-  Future<void> _saveMemberDetails(
-      LibraryQrConfig cfg, String address, String timings, String about) async {
-    if (_live) {
-      await _c.from('libraries').update({
-        'address': address.trim(),
-        'timings': timings.trim(),
-        'about': about.trim(),
-      }).eq('id', cfg.libraryId);
-    }
-    if (!mounted) return;
-    _toast('Saved. Members will see this in the app.');
-    _reload();
-  }
 
   Future<void> _saveRadius(LibraryQrConfig cfg, int metres) async {
     if (_live) {
@@ -258,20 +246,15 @@ class _LibraryQrScreenState extends State<LibraryQrScreen> {
             children: [
               _qrCard(cfg),
               const SizedBox(height: 20),
+              const SectionHeader(title: 'New students'),
+              const SizedBox(height: 12),
+              const JoinCodeCard(),
+              const SizedBox(height: 20),
               const SectionHeader(title: 'Where attendance is accepted'),
               const SizedBox(height: 12),
               _locationCard(cfg),
               const SizedBox(height: 20),
-              const SectionHeader(title: 'Shown to members'),
-              const SizedBox(height: 12),
-              _MemberDetailsCard(
-                key: ValueKey('det-${cfg.address}-${cfg.timings}'),
-                address: cfg.address,
-                timings: cfg.timings,
-                about: cfg.about,
-                onSave: (a, t, b) => _saveMemberDetails(cfg, a, t, b),
-              ),
-              const SizedBox(height: 20),
+
               const SectionHeader(title: 'Security'),
               const SizedBox(height: 12),
               _securityCard(cfg),
@@ -654,112 +637,3 @@ class _RadiusSliderState extends State<_RadiusSlider> {
   }
 }
 
-/// The library details members see: printed on every bill and ID card, and
-/// shown on the member's "About the library" page.
-class _MemberDetailsCard extends StatefulWidget {
-  final String address;
-  final String timings;
-  final String about;
-  final void Function(String address, String timings, String about) onSave;
-
-  const _MemberDetailsCard({
-    super.key,
-    required this.address,
-    required this.timings,
-    required this.about,
-    required this.onSave,
-  });
-
-  @override
-  State<_MemberDetailsCard> createState() => _MemberDetailsCardState();
-}
-
-class _MemberDetailsCardState extends State<_MemberDetailsCard> {
-  late final _address = TextEditingController(text: widget.address);
-  late final _timings = TextEditingController(text: widget.timings);
-  late final _about = TextEditingController(text: widget.about);
-
-  @override
-  void dispose() {
-    _address.dispose();
-    _timings.dispose();
-    _about.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return PremiumCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Library details',
-              style: GoogleFonts.lexend(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.ink)),
-          const SizedBox(height: 2),
-          Text('Printed on member bills and ID cards, and shown on their '
-              '"About the library" page.',
-              style: GoogleFonts.lexend(
-                  fontSize: 12, height: 1.4, color: AppColors.inkSoft)),
-          const SizedBox(height: 14),
-          _label('Address'),
-          TextField(
-            controller: _address,
-            maxLines: 2,
-            style: GoogleFonts.lexend(fontSize: 14),
-            decoration: const InputDecoration(
-              hintText: 'Street, area, city',
-              prefixIcon: Icon(Icons.place_outlined),
-            ),
-          ),
-          const SizedBox(height: 14),
-          _label('Timings'),
-          TextField(
-            controller: _timings,
-            style: GoogleFonts.lexend(fontSize: 14),
-            decoration: const InputDecoration(
-              hintText: '6 am \u2013 11 pm, all days',
-              prefixIcon: Icon(Icons.schedule_rounded),
-            ),
-          ),
-          const SizedBox(height: 14),
-          _label('About (optional)'),
-          TextField(
-            controller: _about,
-            maxLines: 3,
-            style: GoogleFonts.lexend(fontSize: 14),
-            decoration: const InputDecoration(
-              hintText: 'Rules, facilities, anything members should know',
-            ),
-          ),
-          const SizedBox(height: 14),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton(
-              onPressed: () => widget.onSave(
-                  _address.text, _timings.text, _about.text),
-              style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 12)),
-              child: Text('Save details',
-                  style: GoogleFonts.lexend(
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.primary)),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _label(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 7),
-        child: Text(text,
-            style: GoogleFonts.lexend(
-                fontWeight: FontWeight.w600,
-                fontSize: 13,
-                color: AppColors.ink)),
-      );
-}

@@ -117,7 +117,7 @@ class _IssueReturnScreenState extends State<IssueReturnScreen> {
     }
     if (_issue && _book!.availableCopies <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('No copies available to issue')));
+          content: Text('Out of stock — no copy available to issue')));
       return;
     }
     setState(() => _busy = true);
@@ -255,7 +255,7 @@ class _IssueReturnScreenState extends State<IssueReturnScreen> {
       padding: const EdgeInsets.all(12),
       child: Row(
         children: [
-          Avatar(name: m.name, radius: 22),
+          Avatar(name: m.name, url: m.photoUrl, radius: 22),
           const SizedBox(width: 12),
           Expanded(
             child: Column(

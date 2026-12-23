@@ -8,6 +8,7 @@ import '../../services/member_auth_service.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/common.dart';
 import '../../widgets/slider_banner.dart';
+import 'buy_seat_screen.dart';
 import 'member_check_in.dart';
 import 'member_transactions_screen.dart';
 
@@ -136,6 +137,8 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
               const SliderBanner(forMember: true),
               const SizedBox(height: 18),
               _membershipCard(d.me),
+              const SizedBox(height: 12),
+              _buySeatCard(d.me),
               const SizedBox(height: 18),
               _checkInCard(d.today),
               const SizedBox(height: 18),
@@ -143,21 +146,25 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
               const SizedBox(height: 18),
               Row(
                 children: [
-                  _stat('${d.presentDays}', 'Days present\nthis month',
-                      Icons.event_available_rounded, AppColors.success,
+                  _stat(
+                      '${d.presentDays}',
+                      'Days present\nthis month',
+                      Icons.event_available_rounded,
+                      AppColors.success,
                       AppColors.successBg),
                   const SizedBox(width: 10),
-                  _stat('${d.openBooks}', 'Books\nwith you',
-                      Icons.menu_book_rounded, AppColors.info,
+                  _stat(
+                      '${d.openBooks}',
+                      'Books\nwith you',
+                      Icons.menu_book_rounded,
+                      AppColors.info,
                       AppColors.infoBg),
                   const SizedBox(width: 10),
                   _stat(
                       '₹${d.account.due.toStringAsFixed(0)}',
                       'Amount\ndue',
                       Icons.currency_rupee_rounded,
-                      d.account.due > 0
-                          ? AppColors.danger
-                          : AppColors.inkSoft,
+                      d.account.due > 0 ? AppColors.danger : AppColors.inkSoft,
                       d.account.due > 0
                           ? AppColors.dangerBg
                           : AppColors.divider),
@@ -171,8 +178,8 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
                   onAction: () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (_) => const MemberTransactionsScreen(
-                            showAppBar: true)),
+                        builder: (_) =>
+                            const MemberTransactionsScreen(showAppBar: true)),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -189,8 +196,7 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
   Widget _membershipCard(Member? me) {
     final session = MemberAuthService.instance.session;
     final expires = me?.expiresAt;
-    final daysLeft =
-        expires == null ? null : expires.difference(DateTime.now()).inDays;
+    final daysLeft = expires?.difference(DateTime.now()).inDays;
 
     return PremiumCard(
       padding: const EdgeInsets.all(18),
@@ -240,8 +246,7 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
           if (expires != null) ...[
             const SizedBox(height: 14),
             Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
                 color: (daysLeft != null && daysLeft < 7)
                     ? AppColors.warningBg
@@ -276,10 +281,80 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
     );
   }
 
+  // ---- book / renew seat ---------------------------------------------
+  Widget _buySeatCard(Member? me) {
+    final expires = me?.expiresAt;
+    final daysLeft = expires?.difference(DateTime.now()).inDays;
+    final noPlan = me == null || me.planNames.isEmpty;
+    final expired = daysLeft != null && daysLeft < 0;
+    final soon = daysLeft != null && daysLeft >= 0 && daysLeft <= 7;
+    final title = noPlan
+        ? 'Book your seat'
+        : expired
+            ? 'Renew your seat'
+            : soon
+                ? 'Renew before it ends'
+                : 'Extend or change plan';
+    final sub = noPlan
+        ? 'Pick a plan, choose a free seat and pay online'
+        : expired
+            ? 'Your plan has ended — renew in a minute'
+            : 'Add months, change shift or seat';
+    final strong = noPlan || expired || soon;
+    return PremiumCard(
+      onTap: () async {
+        final done = await Navigator.push<bool>(
+            context, MaterialPageRoute(builder: (_) => const BuySeatScreen()));
+        if (done == true) _reload();
+      },
+      color: strong ? AppColors.primary : null,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(9),
+            decoration: BoxDecoration(
+              color: strong
+                  ? Colors.white.withValues(alpha: 0.18)
+                  : AppColors.primary.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(AppColors.rMd),
+            ),
+            child: Icon(Icons.event_seat_rounded,
+                color: strong ? Colors.white : AppColors.primary, size: 22),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: GoogleFonts.lexend(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                        color: strong ? Colors.white : AppColors.ink)),
+                const SizedBox(height: 2),
+                Text(sub,
+                    style: GoogleFonts.lexend(
+                        fontSize: 12,
+                        color: strong
+                            ? Colors.white.withValues(alpha: 0.9)
+                            : AppColors.inkSoft)),
+              ],
+            ),
+          ),
+          Icon(Icons.arrow_forward_ios_rounded,
+              size: 16, color: strong ? Colors.white : AppColors.inkFaint),
+        ],
+      ),
+    );
+  }
+
   // ---- today's attendance --------------------------------------------
   Widget _checkInCard(AttendanceEntry? today) {
-    final checkedIn = today != null && today.state == AttendanceState.present;
-    final checkedOut = today != null && today.state == AttendanceState.absent;
+    final checkedIn = today != null && today.isIn;
+    final checkedOut = today?.isCheckedOut ?? false;
+    final onLeave = !checkedOut && today?.state == AttendanceState.leave;
+    final absent = !checkedOut && today?.state == AttendanceState.absent;
 
     return PremiumCard(
       padding: const EdgeInsets.all(18),
@@ -304,10 +379,14 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
                   children: [
                     Text(
                         checkedIn
-                            ? 'Checked in at ${today!.time}'
+                            ? 'Checked in at ${today.time}'
                             : checkedOut
                                 ? 'Session finished'
-                                : 'Mark today\'s attendance',
+                                : onLeave
+                                    ? 'On leave today'
+                                    : absent
+                                        ? 'Marked absent today'
+                                        : 'Mark today\'s attendance',
                         style: GoogleFonts.lexend(
                             fontSize: 15.5,
                             fontWeight: FontWeight.w700,
@@ -317,7 +396,9 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
                         checkedIn
                             ? 'Have a good session.'
                             : checkedOut
-                                ? 'You checked out at ${today!.time}.'
+                                ? today?.checkOutTime == null
+                                    ? 'You have checked out.'
+                                    : 'You checked out at ${today?.checkOutTime}.'
                                 : 'Scan the QR code at the library entrance.',
                         style: GoogleFonts.lexend(
                             fontSize: 12.3, color: AppColors.inkSoft)),
@@ -338,10 +419,10 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
                     size: 18, color: AppColors.danger),
                 label: Text('Check out',
                     style: GoogleFonts.lexend(
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.danger)),
+                        fontWeight: FontWeight.w700, color: AppColors.danger)),
                 style: OutlinedButton.styleFrom(
-                  side: BorderSide(color: AppColors.danger.withValues(alpha: 0.4)),
+                  side: BorderSide(
+                      color: AppColors.danger.withValues(alpha: 0.4)),
                   padding: const EdgeInsets.symmetric(vertical: 14),
                 ),
               ),
@@ -501,9 +582,8 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
                               : 'Due ${DateFormat('d MMM').format(due)}',
                       style: GoogleFonts.lexend(
                           fontSize: 12,
-                          color: overdue
-                              ? AppColors.danger
-                              : AppColors.inkSoft)),
+                          color:
+                              overdue ? AppColors.danger : AppColors.inkSoft)),
                 ],
               ),
             ),
@@ -513,8 +593,8 @@ class _MemberHomeScreenState extends State<MemberHomeScreen> {
     );
   }
 
-  Widget _stat(String value, String label, IconData icon, Color color,
-      Color bg) {
+  Widget _stat(
+      String value, String label, IconData icon, Color color, Color bg) {
     return Expanded(
       child: PremiumCard(
         padding: const EdgeInsets.all(13),

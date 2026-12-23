@@ -5,8 +5,11 @@ import '../config/razorpay_config.dart';
 class PaymentResult {
   final bool success;
   final String? paymentId;
+  final String? orderId;
+  final String? signature;
   final String? message;
-  PaymentResult(this.success, {this.paymentId, this.message});
+  PaymentResult(this.success,
+      {this.paymentId, this.orderId, this.signature, this.message});
 }
 
 /// Wraps Razorpay's callback API in a single awaitable [checkout] call.
@@ -21,17 +24,35 @@ class RazorpayService {
   Razorpay? _rzp;
   Completer<PaymentResult>? _completer;
 
+  /// Opens Razorpay checkout and waits for the result.
+  ///
+  /// [keyId] — the account the money goes to. Fee collection passes the
+  /// library owner's own key (Payment Settings); when null the platform key
+  /// from [RazorpayConfig] is used (SuperLibrary subscription).
   Future<PaymentResult> checkout({
     required double amount,
     required String memberName,
     required String description,
     String contact = '',
     String email = '',
+    String? keyId,
+    String? businessName,
+    /// Razorpay order created on the server. When given, Razorpay returns a
+    /// signature the server can verify, so the payment cannot be faked.
+    String? orderId,
   }) {
-    if (!RazorpayConfig.isConfigured) {
+    final key = (keyId ?? '').trim().isNotEmpty ? keyId!.trim() : RazorpayConfig.keyId;
+    if (!RazorpayConfig.isValidKey(key)) {
       return Future.value(PaymentResult(false,
-          message: 'Razorpay key not set in razorpay_config.dart'));
+          message: 'Razorpay is not connected. Add your Key ID in '
+              'Master → Payment Settings.'));
     }
+    if (amount < 1) {
+      return Future.value(
+          PaymentResult(false, message: 'Amount must be at least ₹1'));
+    }
+    // A previous checkout that never reported back must not block this one.
+    _finish(PaymentResult(false, message: 'Cancelled'));
 
     _completer = Completer<PaymentResult>();
     _rzp = Razorpay();
@@ -40,13 +61,21 @@ class RazorpayService {
     _rzp!.on(Razorpay.EVENT_EXTERNAL_WALLET, _onWallet);
 
     final options = {
-      'key': RazorpayConfig.keyId,
-      'amount': (amount * 100).toInt(), // paise
+      'key': key,
+      'amount': (amount * 100).round(), // paise
       'currency': RazorpayConfig.currency,
-      'name': RazorpayConfig.companyName,
+      'name': (businessName ?? '').isNotEmpty
+          ? businessName
+          : RazorpayConfig.companyName,
       'description': description,
-      'prefill': {'contact': contact, 'email': email, 'name': memberName},
-      'theme': {'color': '#EF3E36'},
+      if ((orderId ?? '').isNotEmpty) 'order_id': orderId,
+      'prefill': {
+        'contact': contact.replaceAll(RegExp(r'[^0-9+]'), ''),
+        'email': email,
+        'name': memberName,
+      },
+      'retry': {'enabled': true, 'max_count': 2},
+      'theme': {'color': '#DC2626'},
     };
 
     try {
@@ -57,8 +86,8 @@ class RazorpayService {
     return _completer!.future;
   }
 
-  void _onSuccess(PaymentSuccessResponse r) =>
-      _finish(PaymentResult(true, paymentId: r.paymentId));
+  void _onSuccess(PaymentSuccessResponse r) => _finish(PaymentResult(true,
+      paymentId: r.paymentId, orderId: r.orderId, signature: r.signature));
 
   void _onError(PaymentFailureResponse r) =>
       _finish(PaymentResult(false, message: r.message ?? 'Payment failed'));

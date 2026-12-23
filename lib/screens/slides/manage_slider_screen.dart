@@ -376,7 +376,7 @@ class _AddSliderScreenState extends State<AddSliderScreen> {
       TextEditingController(text: widget.existing?.subtitle ?? '');
 
   File? _picked;
-  late String _imageUrl = widget.existing?.imageUrl ?? '';
+  late final String _imageUrl = widget.existing?.imageUrl ?? '';
   bool _saving = false;
 
   bool get _isNew => widget.existing == null;
@@ -446,11 +446,12 @@ class _AddSliderScreenState extends State<AddSliderScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(22, 26, 22, 28),
         children: [
-          Center(child: _imagePicker()),
-          const SizedBox(height: 30),
-          _field(controller: _name, hint: 'Name'),
+          _imagePicker(),
+          const SizedBox(height: 26),
+          _field(controller: _name, hint: 'Name (Optional)'),
           const SizedBox(height: 14),
-          _field(controller: _heading, hint: 'Heading', maxLines: 2),
+          _field(
+              controller: _heading, hint: 'Heading (Optional)', maxLines: 2),
           const SizedBox(height: 30),
           _saving
               ? Center(
@@ -480,38 +481,41 @@ class _AddSliderScreenState extends State<AddSliderScreen> {
     );
   }
 
+  /// Wide (16:7) banner-shaped picker — the same shape the slide is shown
+  /// in on the dashboard, so what you pick is what you get.
   Widget _imagePicker() {
-    return SizedBox(
-      width: 168,
-      height: 168,
+    final hasImage = _picked != null || _imageUrl.isNotEmpty;
+    return AspectRatio(
+      aspectRatio: 16 / 7,
       child: Stack(
         children: [
-          Container(
-            width: 168,
-            height: 168,
-            decoration: BoxDecoration(
+          Positioned.fill(
+            child: Material(
               color: AppColors.primary.withValues(alpha: 0.08),
-              shape: BoxShape.circle,
+              borderRadius: BorderRadius.circular(AppColors.rLg),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: _pick,
+                child: hasImage ? _preview() : _placeholder(),
+              ),
             ),
-            clipBehavior: Clip.antiAlias,
-            child: _preview(),
           ),
           Positioned(
-            right: 6,
-            bottom: 14,
+            right: 10,
+            bottom: 10,
             child: InkWell(
               onTap: _pick,
               customBorder: const CircleBorder(),
               child: Container(
-                width: 46,
-                height: 46,
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
                   color: AppColors.primary,
                   shape: BoxShape.circle,
                   border: Border.all(color: Colors.white, width: 3),
                 ),
                 child: const Icon(Icons.photo_camera_rounded,
-                    color: Colors.white, size: 21),
+                    color: Colors.white, size: 20),
               ),
             ),
           ),
@@ -522,19 +526,33 @@ class _AddSliderScreenState extends State<AddSliderScreen> {
 
   Widget _preview() {
     if (_picked != null) {
-      return Image.file(_picked!, fit: BoxFit.cover);
+      return Image.file(_picked!,
+          fit: BoxFit.cover, width: double.infinity, height: double.infinity);
     }
     if (_imageUrl.isNotEmpty) {
       return Image.network(_imageUrl,
           fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
           errorBuilder: (_, __, ___) => _placeholder());
     }
     return _placeholder();
   }
 
   Widget _placeholder() => Center(
-        child: Icon(Icons.image_rounded,
-            size: 62, color: AppColors.primary.withValues(alpha: 0.45)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.add_photo_alternate_rounded,
+                size: 46, color: AppColors.primary.withValues(alpha: 0.5)),
+            const SizedBox(height: 6),
+            Text('Tap to choose a wide photo',
+                style: GoogleFonts.lexend(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.primary.withValues(alpha: 0.7))),
+          ],
+        ),
       );
 
   Widget _field({

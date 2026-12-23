@@ -7,7 +7,7 @@ import '../../theme/app_colors.dart';
 import '../../widgets/common.dart';
 
 /// The member's own attendance history — this month at a glance, then every
-/// visit, newest first.
+/// day (present, absent or leave), newest first.
 class MemberAttendanceScreen extends StatefulWidget {
   const MemberAttendanceScreen({super.key});
 
@@ -22,11 +22,11 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
   @override
   void initState() {
     super.initState();
-    _future = MemberRepo.instance.myAttendance();
+    _future = MemberRepo.instance.myHistory();
   }
 
   void _reload() =>
-      setState(() => _future = MemberRepo.instance.myAttendance());
+      setState(() => _future = MemberRepo.instance.myHistory());
 
   @override
   Widget build(BuildContext context) {
@@ -43,28 +43,43 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
           final list = snap.data ?? const <AttendanceEntry>[];
           final now = DateTime.now();
 
-          final thisMonth = list
-              .where((a) =>
-                  a.markedAt.year == now.year && a.markedAt.month == now.month)
-              .toList();
-          final monthDays =
-              thisMonth.map((a) => a.markedAt.day).toSet().length;
-          final totalDays =
-              list.map((a) => DateFormat('yyyy-MM-dd').format(a.markedAt))
-                  .toSet()
-                  .length;
+          final month = list.where((a) =>
+              a.markedAt.year == now.year && a.markedAt.month == now.month);
+          int daysOf(Iterable<AttendanceEntry> rows) => rows
+              .map((a) => DateFormat('yyyy-MM-dd').format(a.markedAt))
+              .toSet()
+              .length;
+          final monthDays = daysOf(month.where((a) => a.attended));
+          final absentDays = daysOf(month.where(
+              (a) => !a.attended && a.state == AttendanceState.absent));
+          final leaveDays = daysOf(month.where(
+              (a) => !a.attended && a.state == AttendanceState.leave));
+          final totalDays = daysOf(list.where((a) => a.attended));
+          final monthName = DateFormat('MMMM').format(now);
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(18, 12, 18, 110),
             children: [
               Row(
                 children: [
-                  _tile('$monthDays', DateFormat('MMMM').format(now),
+                  _tile('$monthDays', 'Present in $monthName',
                       AppColors.success, AppColors.successBg,
                       Icons.event_available_rounded),
                   const SizedBox(width: 10),
-                  _tile('$totalDays', 'Last 90 days', AppColors.info,
+                  _tile('$totalDays', 'Present, last 90 days', AppColors.info,
                       AppColors.infoBg, Icons.calendar_month_rounded),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  _tile('$absentDays', 'Absent in $monthName',
+                      AppColors.danger, AppColors.dangerBg,
+                      Icons.person_off_rounded),
+                  const SizedBox(width: 10),
+                  _tile('$leaveDays', 'Leave in $monthName',
+                      AppColors.warning, AppColors.warningBg,
+                      Icons.event_busy_rounded),
                 ],
               ),
               const SizedBox(height: 22),
@@ -118,7 +133,16 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
   }
 
   Widget _row(AttendanceEntry a) {
-    final present = a.state == AttendanceState.present;
+    final onLeave = a.state == AttendanceState.leave;
+    final absent = a.state == AttendanceState.absent;
+    final present = a.attended;
+    final status = present
+        ? AttendanceState.present
+        : onLeave
+            ? AttendanceState.leave
+            : absent
+                ? AttendanceState.absent
+                : a.state;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: PremiumCard(
@@ -128,9 +152,11 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
             TintedIcon(
                 icon: present
                     ? Icons.login_rounded
-                    : Icons.check_circle_outline_rounded,
-                color: present ? AppColors.success : AppColors.inkSoft,
-                bg: present ? AppColors.successBg : AppColors.divider,
+                    : onLeave
+                        ? Icons.event_busy_rounded
+                        : Icons.person_off_rounded,
+                color: status.color,
+                bg: status.bg,
                 box: 38,
                 size: 18),
             const SizedBox(width: 12),
@@ -138,7 +164,14 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Checked in at ${a.time}',
+                  Text(
+                      present
+                          ? 'Checked in at ${a.time}'
+                          : onLeave
+                              ? 'On leave'
+                              : absent
+                                  ? 'Absent'
+                                  : status.label,
                       style: GoogleFonts.lexend(
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
@@ -151,9 +184,9 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
               ),
             ),
             StatusChip(
-                label: present ? 'Present' : 'Completed',
-                color: present ? AppColors.success : AppColors.inkSoft,
-                bg: present ? AppColors.successBg : AppColors.divider),
+                label: status.label,
+                color: status.color,
+                bg: status.bg),
           ],
         ),
       ),
@@ -183,6 +216,8 @@ class _MemberAttendanceScreenState extends State<MemberAttendanceScreen> {
                     fontWeight: FontWeight.w800,
                     color: AppColors.ink)),
             Text(label,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.lexend(
                     fontSize: 11.5, color: AppColors.inkSoft)),
           ],

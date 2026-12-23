@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../theme/app_colors.dart';
 import '../../services/supabase_service.dart';
 import '../../widgets/common.dart';
+import '../../widgets/library_logo.dart';
 import '../auth_gate.dart';
 import '../members/members_screen.dart';
 import '../books/books_screen.dart';
@@ -30,6 +31,11 @@ import '../support/support_screen.dart';
 import '../refer/refer_screen.dart';
 import '../ai/ai_assistant_screen.dart';
 import '../master/master_screen.dart';
+import '../staff/staff_screen.dart';
+import '../settings/library_profile_screen.dart';
+import '../activity/recent_activity_screen.dart';
+import '../../models/staff.dart';
+import '../../services/access_control.dart';
 
 class AppDrawer extends StatelessWidget {
   const AppDrawer({super.key});
@@ -52,65 +58,102 @@ class AppDrawer extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 children: [
+                  if (isOwner)
+                    _tile(Icons.storefront_rounded, 'Library Profile',
+                        badge: 'NEW',
+                        onTap: () =>
+                            _go(context, const LibraryProfileScreen())),
                   _tile(Icons.auto_awesome_rounded, 'AI Assistant',
                       badge: 'NEW',
                       onTap: () => _go(context, const AiAssistantScreen())),
-                  _tile(Icons.today_rounded, 'Today',
-                      badge: 'NEW',
-                      onTap: () => _go(context, const TodayScreen())),
-                  _tile(Icons.groups_rounded, 'Member Management',
-                      onTap: () => _go(context, const MembersScreen())),
-                  _tile(Icons.menu_book_rounded, 'Books',
-                      onTap: () => _go(context, const BooksScreen())),
-                  _tile(Icons.swap_horiz_rounded, 'Issue / Return',
-                      onTap: () => _go(context, const IssueReturnScreen())),
-                  _tile(Icons.currency_rupee_rounded, 'Payments',
-                      onTap: () => _go(context, const PaymentsScreen())),
-                  _tile(Icons.qr_code_2_rounded, 'Library QR Code',
-                      badge: 'NEW',
-                      onTap: () => _go(context, const LibraryQrScreen())),
-                  _tile(Icons.mark_email_unread_rounded, 'Member Requests',
-                      badge: 'NEW',
-                      onTap: () =>
-                          _go(context, const MemberRequestsScreen())),
-                  _tile(Icons.view_carousel_rounded, 'Manage Slider',
-                      badge: 'NEW',
-                      onTap: () => _go(context, const ManageSliderScreen())),
-                  _tile(Icons.event_available_rounded, 'Attendance',
-                      onTap: () => _go(context, const AttendanceScreen())),
-                  _tile(Icons.timelapse_rounded, 'Expiring Memberships',
-                      onTap: () => _go(context, const ExpiringScreen())),
-                  _tile(Icons.event_seat_rounded, 'Seat Management',
-                      onTap: () => _go(context, const SeatScreen())),
-                  _tile(Icons.layers_rounded, 'Floor Management',
-                      badge: 'NEW',
-                      onTap: () => _go(context, const FloorScreen())),
-                  _tile(Icons.access_time_filled_rounded, 'Plans & Shifts',
-                      onTap: () => _go(context, const ShiftScreen())),
-                  _tile(Icons.assignment_rounded, 'Enquiry Management',
-                      onTap: () => _go(context, const EnquiryScreen())),
-                  _tile(Icons.account_balance_wallet_rounded, 'Manage Expenses',
-                      onTap: () => _go(context, const ExpensesScreen())),
-                  _tile(Icons.receipt_long_rounded, 'Collection Report',
-                      onTap: () =>
-                          _go(context, const CollectionReportScreen())),
-                  _tile(Icons.insert_chart_outlined_rounded, 'Reports',
-                      onTap: () => _go(context, const ReportsScreen())),
-                  _tile(Icons.percent_rounded, 'Tax Management',
-                      onTap: () => _go(context, const TaxScreen())),
-                  _tile(Icons.sms_rounded, 'Auto SMS Reminder',
-                      onTap: () => _go(context, const SmsScreen())),
+                  if (can(StaffModule.members))
+                    _tile(Icons.today_rounded, 'Today',
+                        badge: 'NEW',
+                        onTap: () => _go(context, const TodayScreen())),
+                  if (can(StaffModule.members))
+                    _tile(Icons.groups_rounded, 'Member Management',
+                        onTap: () => _go(context, const MembersScreen())),
+                  if (isOwner)
+                    _tile(Icons.badge_rounded, 'Staff Management',
+                        badge: 'NEW',
+                        onTap: () => _go(context, const StaffScreen())),
+                  if (can(StaffModule.books))
+                    _tile(Icons.menu_book_rounded, 'Books',
+                        onTap: () => _go(context, const BooksScreen())),
+                  if (can(StaffModule.issueReturn))
+                    _tile(Icons.swap_horiz_rounded, 'Issue / Return',
+                        onTap: () => _go(context, const IssueReturnScreen())),
+                  if (can(StaffModule.payments))
+                    _tile(Icons.currency_rupee_rounded, 'Payments',
+                        onTap: () => _go(context, const PaymentsScreen())),
+                  if (can(StaffModule.attendance))
+                    _tile(Icons.qr_code_2_rounded, 'Library QR Code',
+                        badge: 'NEW',
+                        onTap: () => _go(context, const LibraryQrScreen())),
+                  if (can(StaffModule.members))
+                    _tile(Icons.mark_email_unread_rounded, 'Member Requests',
+                        badge: 'NEW',
+                        onTap: () =>
+                            _go(context, const MemberRequestsScreen())),
+                  if (isOwner)
+                    _tile(Icons.view_carousel_rounded, 'Manage Slider',
+                        badge: 'NEW',
+                        onTap: () =>
+                            _go(context, const ManageSliderScreen())),
+                  if (can(StaffModule.attendance))
+                    _tile(Icons.event_available_rounded, 'Attendance',
+                        onTap: () => _go(context, const AttendanceScreen())),
+                  if (can(StaffModule.members))
+                    _tile(Icons.timelapse_rounded, 'Expiring Memberships',
+                        onTap: () => _go(context, const ExpiringScreen())),
+                  if (can(StaffModule.seats)) ...[
+                    _tile(Icons.event_seat_rounded, 'Seat Management',
+                        onTap: () => _go(context, const SeatScreen())),
+                    _tile(Icons.layers_rounded, 'Floor Management',
+                        badge: 'NEW',
+                        onTap: () => _go(context, const FloorScreen())),
+                    _tile(Icons.access_time_filled_rounded, 'Plans & Shifts',
+                        onTap: () => _go(context, const ShiftScreen())),
+                  ],
+                  if (can(StaffModule.enquiry))
+                    _tile(Icons.assignment_rounded, 'Enquiry Management',
+                        onTap: () => _go(context, const EnquiryScreen())),
+                  if (can(StaffModule.expenses))
+                    _tile(Icons.account_balance_wallet_rounded,
+                        'Manage Expenses',
+                        onTap: () => _go(context, const ExpensesScreen())),
+                  if (can(StaffModule.payments))
+                    _tile(Icons.receipt_long_rounded, 'Collection Report',
+                        onTap: () =>
+                            _go(context, const CollectionReportScreen())),
+                  if (can(StaffModule.reports))
+                    _tile(Icons.insert_chart_outlined_rounded, 'Reports',
+                        onTap: () => _go(context, const ReportsScreen())),
+                  if (can(StaffModule.books))
+                    _tile(Icons.history_rounded, 'Recent Activity',
+                        onTap: () =>
+                            _go(context, const RecentActivityScreen())),
+                  if (can(StaffModule.settings)) ...[
+                    _tile(Icons.percent_rounded, 'Tax Management',
+                        onTap: () => _go(context, const TaxScreen())),
+                    _tile(Icons.sms_rounded, 'Auto SMS Reminder',
+                        onTap: () => _go(context, const SmsScreen())),
+                  ],
                   const _DrawerDivider(),
                   _tile(Icons.dashboard_customize_rounded, 'Master',
                       onTap: () => _go(context, const MasterScreen())),
-                  _tile(Icons.account_tree_rounded, 'Branch Management',
-                      onTap: () => _go(context, const BranchScreen())),
+                  if (isOwner)
+                    _tile(Icons.account_tree_rounded, 'Branch Management',
+                        onTap: () => _go(context, const BranchScreen())),
                   _tile(Icons.palette_rounded, 'App Theme',
                       onTap: () => _go(context, const ThemeScreen())),
-                  _tile(Icons.workspace_premium_rounded, 'Subscription',
-                      onTap: () => _go(context, const SubscriptionScreen())),
-                  _tile(Icons.card_giftcard_rounded, 'Refer & Earn',
-                      onTap: () => _go(context, const ReferScreen())),
+                  if (isOwner) ...[
+                    _tile(Icons.workspace_premium_rounded, 'Subscription',
+                        onTap: () =>
+                            _go(context, const SubscriptionScreen())),
+                    _tile(Icons.card_giftcard_rounded, 'Refer & Earn',
+                        onTap: () => _go(context, const ReferScreen())),
+                  ],
                   _tile(Icons.help_outline_rounded, 'Need Help?',
                       onTap: () => _go(context, const SupportScreen())),
                   const _DrawerDivider(),
@@ -144,7 +187,8 @@ class AppDrawer extends StatelessWidget {
     final lib = SupabaseService.instance.library;
     final count = SupabaseService.instance.libraries.length;
     return GestureDetector(
-      onTap: () => _go(context, const BranchScreen()),
+      onTap: () => _go(
+          context, isOwner ? const LibraryProfileScreen() : const BranchScreen()),
       child: Container(
       margin: const EdgeInsets.fromLTRB(14, 8, 14, 8),
       padding: const EdgeInsets.all(16),
@@ -154,18 +198,11 @@ class AppDrawer extends StatelessWidget {
       ),
       child: Row(
         children: [
-          CircleAvatar(
-            radius: 26,
-            backgroundColor: Colors.white,
-            child: Text(
-                (lib?.adminName.isNotEmpty ?? false)
-                    ? lib!.adminName[0].toUpperCase()
-                    : 'A',
-                style: TextStyle(
-                    color: AppColors.primary,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 22)),
-          ),
+          LibraryLogo(
+              url: lib?.logoUrl,
+              name: lib?.name ?? 'Library',
+              size: 52,
+              onDark: true),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -174,7 +211,10 @@ class AppDrawer extends StatelessWidget {
                 Row(
                   children: [
                     Flexible(
-                      child: Text('${lib?.adminName ?? 'Admin'} (Admin)',
+                      child: Text(
+                          AccessControl.instance.isStaff
+                              ? '${AccessControl.instance.staff!.name} (${AccessControl.instance.roleLabel})'
+                              : '${lib?.adminName ?? 'Admin'} (Admin)',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: GoogleFonts.lexend(
@@ -206,7 +246,9 @@ class AppDrawer extends StatelessWidget {
               ],
             ),
           ),
-          Column(
+          GestureDetector(
+            onTap: () => _go(context, const BranchScreen()),
+            child: Column(
             children: [
               Container(
                 padding: const EdgeInsets.all(7),
@@ -222,6 +264,7 @@ class AppDrawer extends StatelessWidget {
                       color: Colors.white.withValues(alpha: 0.9),
                       fontSize: 9.5)),
             ],
+          ),
           ),
         ],
       ),

@@ -8,6 +8,8 @@ import 'books/books_screen.dart';
 import 'reports/reports_screen.dart';
 import 'attendance/attendance_screen.dart';
 import 'drawer/app_drawer.dart';
+import '../models/staff.dart';
+import '../services/access_control.dart';
 
 class MainShell extends StatefulWidget {
   const MainShell({super.key});
@@ -22,15 +24,17 @@ class _MainShellState extends State<MainShell> {
 
   late final List<Widget> _pages = [
     DashboardScreen(onMenu: () => _scaffoldKey.currentState?.openDrawer()),
-    const MembersScreen(),
-    const BooksScreen(),
-    const ReportsScreen(),
+    gate(StaffModule.members, const MembersScreen()),
+    gate(StaffModule.books, const BooksScreen()),
+    gate(StaffModule.reports, const ReportsScreen()),
   ];
 
   void _openScanner() {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const AttendanceScreen(startOnScan: true)),
+      MaterialPageRoute(
+          builder: (_) => gate(StaffModule.attendance,
+              const AttendanceScreen(startOnScan: true))),
     );
   }
 

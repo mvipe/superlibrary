@@ -27,14 +27,13 @@ class _ExpiringScreenState extends State<ExpiringScreen> {
 
   Future<(List<Member>, Map<String, double>)> _load() async {
     final results = await Future.wait([
-      Repo.instance.expiringSoon(days: 30),
+      Repo.instance.expiringSoon(days: 3),
       Repo.instance.duesByMember(),
     ]);
     return (results[0] as List<Member>, results[1] as Map<String, double>);
   }
 
-  int _daysLeft(Member m) =>
-      m.expiresAt!.difference(DateTime.now()).inDays;
+  int _daysLeft(Member m) => Repo.daysToExpiry(m);
 
   @override
   Widget build(BuildContext context) {
@@ -55,20 +54,16 @@ class _ExpiringScreenState extends State<ExpiringScreen> {
           }
           final members = snap.data!.$1;
           final dues = snap.data!.$2;
-          final expired = members.where((m) => _daysLeft(m) < 0).length;
-          final in3 = members
-              .where((m) => _daysLeft(m) >= 0 && _daysLeft(m) <= 3)
-              .length;
-          final in7 = members
-              .where((m) => _daysLeft(m) >= 0 && _daysLeft(m) <= 7)
-              .length;
+          final today = members.where((m) => _daysLeft(m) == 0).length;
+          final tomorrow = members.where((m) => _daysLeft(m) == 1).length;
+          final later = members.where((m) => _daysLeft(m) >= 2).length;
 
           if (members.isEmpty) {
             return const EmptyState(
                 icon: Icons.event_available_rounded,
                 title: 'Nothing expiring',
                 subtitle:
-                    'Members with a plan get a 1-month expiry. None are due within 30 days.');
+                    'No member\'s plan ends in the next 3 days.');
           }
 
           return ListView(
@@ -77,20 +72,21 @@ class _ExpiringScreenState extends State<ExpiringScreen> {
               Row(
                 children: [
                   Expanded(
-                      child: _stat('Expired', '$expired', AppColors.danger,
+                      child: _stat('Today', '$today', AppColors.danger,
                           AppColors.dangerBg)),
                   const SizedBox(width: 12),
                   Expanded(
-                      child: _stat('≤ 3 days', '$in3', AppColors.warning,
+                      child: _stat('Tomorrow', '$tomorrow', AppColors.warning,
                           AppColors.warningBg)),
                   const SizedBox(width: 12),
                   Expanded(
-                      child: _stat('≤ 7 days', '$in7', AppColors.info,
+                      child: _stat('In 2–3 days', '$later', AppColors.info,
                           AppColors.infoBg)),
                 ],
               ),
               const SizedBox(height: 20),
-              SectionHeader(title: 'Members (${members.length})'),
+              SectionHeader(
+                  title: 'Expiring in next 3 days (${members.length})'),
               const SizedBox(height: 12),
               ...members.map((m) => _tile(m, dues[m.id] ?? 0)),
             ],
@@ -148,14 +144,16 @@ class _ExpiringScreenState extends State<ExpiringScreen> {
         ? 'Expired ${-d}d ago'
         : d == 0
             ? 'Expires today'
-            : 'in $d days';
+            : d == 1
+                ? 'Tomorrow'
+                : 'in $d days';
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: PremiumCard(
         padding: const EdgeInsets.all(12),
         child: Row(
           children: [
-            Avatar(name: m.name, radius: 22),
+            Avatar(name: m.name, url: m.photoUrl, radius: 22),
             const SizedBox(width: 12),
             Expanded(
               child: Column(

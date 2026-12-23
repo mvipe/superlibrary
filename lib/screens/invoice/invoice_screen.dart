@@ -2,12 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
-import 'package:share_plus/share_plus.dart';
 import '../../theme/app_colors.dart';
 import '../../models/models.dart';
 import '../../data/repo.dart';
 import '../../services/supabase_service.dart';
 import '../../widgets/common.dart';
+import '../../services/pdf_service.dart';
+import '../../widgets/bill_actions.dart';
 
 final _rupee =
     NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
@@ -50,6 +51,7 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
       ..writeln('')
       ..writeln('Invoice : ${inv.invoiceNo}')
       ..writeln('Date    : ${DateFormat('d MMM yyyy').format(inv.date)}')
+      ..writeln('Time    : ${DateFormat('h:mm a').format(inv.date)}')
       ..writeln('Bill To : ${inv.billTo}${inv.phone.isNotEmpty ? ' (${inv.phone})' : ''}')
       ..writeln('-----------------------------');
     for (final it in inv.items) {
@@ -63,6 +65,62 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
     if (inv.notes.isNotEmpty) b.writeln('\nNote: ${inv.notes}');
     b.writeln('\nThank you!');
     return b.toString();
+  }
+
+  Future<void> _sharePdf(Invoice inv) async {
+    final lib = SupabaseService.instance.library;
+    // the student's photo, matched by mobile number (or name)
+    String? photo;
+    try {
+      final digits = inv.phone.replaceAll(RegExp(r'[^0-9]'), '');
+      final all = await Repo.instance.members();
+      final hit = all.where((m) {
+        final md = m.phone.replaceAll(RegExp(r'[^0-9]'), '');
+        return (digits.length >= 10 &&
+                md.length >= 10 &&
+                md.substring(md.length - 10) ==
+                    digits.substring(digits.length - 10)) ||
+            m.name.trim().toLowerCase() == inv.billTo.trim().toLowerCase();
+      });
+      if (hit.isNotEmpty) photo = hit.first.photoUrl;
+    } catch (_) {}
+    if (!mounted) return;
+    final pdf = BillPdf(
+      title: 'INVOICE',
+      number: inv.invoiceNo,
+      date: inv.date,
+      libraryName: lib?.name ?? 'SuperLibrary',
+      libraryAddress: lib?.address ?? '',
+      libraryPhone: lib?.adminPhone ?? '',
+      libraryEmail: lib?.adminEmail ?? '',
+      libraryTimings: lib?.timings ?? '',
+      logoUrl: lib?.logoUrl,
+      signatureUrl: lib?.signatureUrl,
+      signatoryLabel: lib?.signatoryLabel ?? '',
+      billTo: [('Name', inv.billTo), ('Ph', inv.phone)],
+      memberPhotoUrl: photo,
+      items: [for (final i in inv.items) (i.description, i.amount)],
+      adjustments: [
+        ('Subtotal', inv.subtotal),
+        if (inv.taxPercent > 0)
+          (
+            'Tax (${inv.taxPercent.toStringAsFixed(inv.taxPercent % 1 == 0 ? 0 : 1)}%)',
+            inv.taxAmount
+          ),
+      ],
+      total: inv.total,
+      due: inv.total,
+      note: inv.notes,
+      a5: false,
+    );
+    await showBillActions(
+      context,
+      pdf: pdf,
+      heading: inv.invoiceNo,
+      subheading: '${inv.billTo} • ${DateFormat('d MMM yyyy, h:mm a').format(inv.date)}',
+      phone: inv.phone,
+      message: invoiceText(inv),
+    );
   }
 
   void _view(Invoice inv) {
@@ -113,12 +171,11 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
                   child: ElevatedButton.icon(
                     onPressed: () {
                       Navigator.pop(ctx);
-                      Share.share(invoiceText(inv),
-                          subject: 'Invoice ${inv.invoiceNo}');
+                      _sharePdf(inv);
                     },
-                    icon: const Icon(Icons.ios_share_rounded,
+                    icon: const Icon(Icons.picture_as_pdf_rounded,
                         size: 18, color: Colors.white),
-                    label: const Text('Share'),
+                    label: const Text('Share PDF'),
                   ),
                 ),
               ],
@@ -206,7 +263,7 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
                               style: GoogleFonts.lexend(
                                   fontWeight: FontWeight.w700, fontSize: 15)),
                           Text(
-                              '${inv.billTo} • ${DateFormat('d MMM yyyy').format(inv.date)}',
+                              '${inv.billTo} • ${DateFormat('d MMM yyyy, h:mm a').format(inv.date)}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.lexend(
@@ -347,7 +404,13 @@ class _InvoiceFormState extends State<_InvoiceForm> {
                   initialDate: _date,
                   firstDate: DateTime(2020),
                   lastDate: DateTime(2100));
-              if (d != null) setState(() => _date = d);
+              // keep the current clock time, so the invoice shows when
+              // it was made
+              if (d != null) {
+                final now = DateTime.now();
+                setState(() => _date =
+                    DateTime(d.year, d.month, d.day, now.hour, now.minute));
+              }
             },
             child: Container(
               padding:

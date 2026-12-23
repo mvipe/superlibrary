@@ -31,6 +31,15 @@ class MemberLookup {
       );
 }
 
+/// A new student joining a library with its public join code.
+class JoinRequest {
+  final String code;
+  final String name;
+  final String libraryName;
+  const JoinRequest(
+      {required this.code, required this.name, required this.libraryName});
+}
+
 /// One membership held by this phone number. A student who studies at two
 /// libraries on SuperLibrary has two of these, and switches between them.
 class MemberMembership {
@@ -66,7 +75,7 @@ class MemberMembership {
         dueAmount: (m['due_amount'] as num?)?.toDouble() ?? 0,
         expiresAt: m['expires_at'] == null
             ? null
-            : DateTime.tryParse(m['expires_at'].toString()),
+            : DateTime.tryParse(m['expires_at'].toString())?.toLocal(),
         plan: m['plan']?.toString() ?? '',
       );
 
@@ -181,6 +190,94 @@ class MemberAuthService {
     final list = (rows as List?) ?? const [];
     if (list.isEmpty) return null;
     return MemberLookup.fromMap((list.first as Map).cast<String, dynamic>());
+  }
+
+  // -------------------------------------------------------------------
+  // New student: which library does this join code belong to?
+  // -------------------------------------------------------------------
+  /// Returns the library name for [code], or null when no library has it.
+  Future<String?> libraryForJoinCode(String code) async {
+    final c = code.trim().toUpperCase();
+    if (c.isEmpty) return null;
+    if (!_live) return 'Demo Library';
+    final rows =
+        await _c.rpc('library_by_join_code', params: {'p_code': c});
+    final list = (rows as List?) ?? const [];
+    if (list.isEmpty) return null;
+    return (list.first as Map)['library_name']?.toString();
+  }
+
+  /// The OTP is verified: create the member at that library (or re-use the
+  /// one already on this number) and open it.
+  Future<MemberSession> selfJoin({
+    required String phone,
+    required JoinRequest join,
+  }) async {
+    if (!_live) {
+      final s = MemberSession(
+        memberId: 'preview-${_digits(phone)}',
+        memberCode: 'NEW',
+        memberName: join.name,
+        libraryId: 'preview',
+        libraryName: join.libraryName,
+        phone: phone,
+      );
+      _session = s;
+      _memberships = const [];
+      await _persist(s);
+      revision.value++;
+      return s;
+    }
+    await _bridgeSignIn(phone);
+    final res = await _c.rpc('member_self_join', params: {
+      'p_code': join.code.trim().toUpperCase(),
+      'p_name': join.name.trim(),
+      'p_phone': phone,
+    });
+    final m = (res as Map).cast<String, dynamic>();
+    if (m['ok'] != true) {
+      throw Exception(m['message'] ?? 'Could not join the library');
+    }
+    try {
+      await _c.rpc('member_claim_all', params: {'p_phone': phone});
+    } catch (_) {/* already claimed by member_self_join */}
+    await loadMemberships();
+    final id = m['member_id']?.toString() ?? '';
+    final match = _memberships.where((x) => x.memberId == id);
+    final s = match.isNotEmpty
+        ? match.first.toSession(phone)
+        : MemberSession(
+            memberId: id,
+            memberCode: m['member_code']?.toString() ?? '',
+            memberName: m['member_name']?.toString() ?? join.name,
+            libraryId: m['library_id']?.toString() ?? '',
+            libraryName: m['library_name']?.toString() ?? join.libraryName,
+            phone: phone,
+          );
+    _session = s;
+    await _persist(s);
+    revision.value++;
+    return s;
+  }
+
+  /// MSG91-verified phone → Supabase member session (m<digits>@domain).
+  Future<void> _bridgeSignIn(String phone) async {
+    final email = _emailFor(phone);
+    final password = _passwordFor(phone);
+    try {
+      await _c.auth.signInWithPassword(email: email, password: password);
+    } on AuthException {
+      await _c.auth.signUp(email: email, password: password);
+      if (_c.auth.currentSession == null) {
+        await _c.auth.signInWithPassword(email: email, password: password);
+      }
+    }
+    if (_c.auth.currentSession == null) {
+      throw Exception(
+          'No Supabase session was created. In Supabase go to '
+          'Authentication → Providers → Email and turn OFF "Confirm email", '
+          'then try again.');
+    }
   }
 
   // -------------------------------------------------------------------

@@ -260,7 +260,7 @@ class _SmsScreenState extends State<SmsScreen> {
         padding: const EdgeInsets.all(12),
         child: Row(
           children: [
-            Avatar(name: m.name, radius: 20),
+            Avatar(name: m.name, url: m.photoUrl, radius: 20),
             const SizedBox(width: 12),
             Expanded(
               child: Column(

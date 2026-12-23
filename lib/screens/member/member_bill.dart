@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../data/member_repo.dart';
 import '../../models/models.dart';
 import '../../theme/app_colors.dart';
+import '../../widgets/library_logo.dart';
+import '../../services/pdf_service.dart';
+import '../../widgets/bill_actions.dart';
 
 /// Everything printed on one bill. Built either from the member's own
 /// membership record, or from an invoice the library raised.
@@ -20,6 +22,7 @@ class BillData {
   final String memberPhone;
   final String memberId;
   final String seatNo;
+  final String memberPhotoUrl;
 
   // who it is from
   final LibraryInfo library;
@@ -48,6 +51,7 @@ class BillData {
     this.memberPhone = '',
     this.memberId = '',
     this.seatNo = '',
+    this.memberPhotoUrl = '',
     this.program = '',
     this.startDate,
     this.expiryDate,
@@ -59,6 +63,48 @@ class BillData {
     this.due = 0,
     this.notes = '',
   });
+
+  /// "11 Dec 2026, 4:35 PM" — the time is left out for date-only values.
+  static String when(DateTime d) => (d.hour == 0 && d.minute == 0)
+      ? DateFormat('d MMM yyyy').format(d)
+      : DateFormat('d MMM yyyy, h:mm a').format(d);
+
+  /// A receipt for one payment the member made.
+  factory BillData.payment({
+    required Payment payment,
+    required LibraryInfo library,
+    required Member? member,
+    required MemberSeat seat,
+  }) {
+    final id = payment.id.replaceAll('-', '');
+    final paid = payment.status == PaymentStatus.paid;
+    return BillData(
+      invoiceNo:
+          'RCPT-${id.length > 6 ? id.substring(id.length - 6).toUpperCase() : id.toUpperCase()}',
+      date: payment.date,
+      memberName: member?.name ?? payment.memberName,
+      memberAddress: member?.address ?? '',
+      memberPhone: member?.phone ?? '',
+      memberId: member?.memberCode ?? payment.memberCode,
+      memberPhotoUrl: member?.photoUrl ?? '',
+      seatNo: seat.isEmpty ? (member?.seatNo ?? '') : seat.seatNo,
+      library: library,
+      program: member?.plan ?? '',
+      startDate: member?.startDate,
+      expiryDate: member?.expiresAt,
+      items: [
+        InvoiceItem(
+            description: payment.type == PaymentType.fine
+                ? (payment.note.trim().isEmpty ? 'Fine' : 'Fine — ${payment.note.trim()}')
+                : 'Membership fee${(member?.plan ?? '').isNotEmpty ? ' — ${member!.plan}' : ''}',
+            amount: payment.amount),
+      ],
+      amount: payment.amount,
+      paid: paid ? payment.amount : 0,
+      due: paid ? 0 : payment.amount,
+      notes: 'Paid by ${payment.method.toUpperCase()} • ${payment.status.label}',
+    );
+  }
 
   static String _shortId(String id) =>
       id.length <= 6 ? id.toUpperCase() : id.substring(0, 6).toUpperCase();
@@ -74,7 +120,8 @@ class BillData {
     required MemberAccount account,
     required MemberSeat seat,
   }) {
-    final due = member.dueAmount;
+    // a negative due is credit (paid ahead), not money owed
+    final due = member.dueAmount < 0 ? 0.0 : member.dueAmount;
     return BillData(
       invoiceNo: 'MEM-${member.memberCode.isEmpty ? _shortId(member.id) : member.memberCode}',
       date: member.billDate ?? member.startDate ?? member.joinedAt ?? DateTime.now(),
@@ -82,6 +129,7 @@ class BillData {
       memberAddress: member.address ?? '',
       memberPhone: member.phone,
       memberId: member.memberCode,
+      memberPhotoUrl: member.photoUrl ?? '',
       seatNo: seat.isEmpty ? (member.seatNo ?? '') : seat.seatNo,
       library: library,
       program: member.plan ?? '',
@@ -111,6 +159,7 @@ class BillData {
           ? invoice.phone
           : (member?.phone ?? ''),
       memberId: member?.memberCode ?? '',
+      memberPhotoUrl: member?.photoUrl ?? '',
       seatNo: seat.isEmpty ? (member?.seatNo ?? '') : seat.seatNo,
       library: library,
       items: invoice.items,
@@ -129,7 +178,7 @@ class BillData {
       if (library.phone.isNotEmpty) 'Phone: ${library.phone}',
       '',
       'Invoice: $invoiceNo',
-      'Date: ${DateFormat('d MMM yyyy').format(date)}',
+      'Date: ${when(date)}',
       '',
       'Name: $memberName',
       if (memberId.isNotEmpty) 'Member ID: $memberId',
@@ -139,7 +188,7 @@ class BillData {
       if (items.isNotEmpty)
         for (final i in items) '${i.description} - ${money.format(i.amount)}',
       if (items.isEmpty && program.isNotEmpty) 'Program: $program',
-      if (items.isEmpty && startDate != null && expiryDate != null)
+      if (startDate != null && expiryDate != null)
         'Period: ${DateFormat('dd-MM-yyyy').format(startDate!)} to '
             '${DateFormat('dd-MM-yyyy').format(expiryDate!)}',
       '',
@@ -214,6 +263,31 @@ class MemberBillScreen extends StatelessWidget {
                 style: GoogleFonts.lexend(
                     fontSize: 12.5, color: AppColors.inkSoft)),
           ],
+          if (bill.library.signatureUrl.isNotEmpty) ...[
+            const SizedBox(height: 22),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Column(
+                children: [
+                  SizedBox(
+                    width: 140,
+                    height: 50,
+                    child: Image.network(bill.library.signatureUrl,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, __, ___) => const SizedBox()),
+                  ),
+                  Container(width: 140, height: 1, color: AppColors.inkFaint),
+                  const SizedBox(height: 3),
+                  Text(
+                      bill.library.signatoryLabel.trim().isEmpty
+                          ? 'Authorised Signatory'
+                          : bill.library.signatoryLabel.trim(),
+                      style: GoogleFonts.lexend(
+                          fontSize: 11, color: AppColors.inkSoft)),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 26),
           _actions(context),
         ],
@@ -224,7 +298,15 @@ class MemberBillScreen extends StatelessWidget {
   Widget _invoiceNoRow() {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 14),
-      child: Row(
+      child: Column(
+        children: [
+          LibraryLogo(
+              url: bill.library.logoUrl,
+              name: bill.library.name,
+              size: 72,
+              circle: true),
+          const SizedBox(height: 10),
+          Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Text('Invoice : ',
@@ -235,6 +317,12 @@ class MemberBillScreen extends StatelessWidget {
                   fontSize: 17,
                   fontWeight: FontWeight.w800,
                   color: AppColors.ink)),
+        ],
+          ),
+          const SizedBox(height: 4),
+          Text(BillData.when(bill.date),
+              style: GoogleFonts.lexend(
+                  fontSize: 12.5, color: AppColors.inkSoft)),
         ],
       ),
     );
@@ -249,6 +337,23 @@ class MemberBillScreen extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (bill.memberPhotoUrl.isNotEmpty)
+                Container(
+                  width: 60,
+                  height: 60,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: AppColors.border, width: 1.2),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Image.network(bill.memberPhotoUrl,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const Icon(
+                          Icons.person_rounded,
+                          color: AppColors.inkFaint)),
+                ),
               _line('Name', bill.memberName),
               _line('Address', bill.memberAddress),
               _line('Mobile', bill.memberPhone),
@@ -308,7 +413,9 @@ class MemberBillScreen extends StatelessWidget {
     final head = ['Invoice\nDate', 'Program', 'Start Date', 'Expiry\nDate',
         'Amount'];
     final row = [
-      DateFormat('MMMM d,\nyyyy').format(bill.date),
+      (bill.date.hour == 0 && bill.date.minute == 0)
+          ? DateFormat('MMMM d,\nyyyy').format(bill.date)
+          : DateFormat('MMM d, yyyy\nh:mm a').format(bill.date),
       bill.program.isEmpty ? '—' : bill.program,
       bill.startDate == null
           ? '—'
@@ -357,6 +464,75 @@ class MemberBillScreen extends StatelessWidget {
     );
   }
 
+  Widget _dateCell(String label, DateTime? d) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label,
+              style: GoogleFonts.lexend(
+                  fontSize: 11, color: AppColors.inkFaint)),
+          Text(d == null ? '—' : DateFormat('d MMM yyyy').format(d),
+              style: GoogleFonts.lexend(
+                  fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.ink)),
+        ],
+      );
+
+  Future<void> _sharePdf(BuildContext context) async {
+    final receipt = title.toUpperCase().contains('RECEIPT');
+    final pdf = BillPdf(
+        title: receipt ? 'FEE RECEIPT' : 'INVOICE',
+        a5: receipt,
+        number: bill.invoiceNo,
+        date: bill.date,
+        libraryName: bill.library.name,
+        libraryAddress: bill.library.address,
+        libraryPhone: bill.library.phone,
+        libraryEmail: bill.library.email,
+        libraryTimings: bill.library.timings,
+        logoUrl: bill.library.logoUrl,
+        memberPhotoUrl: bill.memberPhotoUrl,
+        signatureUrl: bill.library.signatureUrl,
+        signatoryLabel: bill.library.signatoryLabel,
+        billTo: [
+          ('Name', bill.memberName),
+          ('ID', bill.memberId),
+          ('Seat', bill.seatNo),
+          ('Ph', bill.memberPhone),
+          ('Address', bill.memberAddress),
+        ],
+        details: [
+          ('Plan', bill.program),
+          ('Plan Start', bill.startDate == null ? '' : BillPdf.day(bill.startDate)),
+          ('Expiry', bill.expiryDate == null ? '' : BillPdf.day(bill.expiryDate)),
+        ],
+        items: bill.items.isNotEmpty
+            ? [for (final i in bill.items) (i.description, i.amount)]
+            : [
+                (
+                  bill.program.isEmpty ? 'Membership' : 'Membership — ${bill.program}',
+                  bill.amount
+                )
+              ],
+        adjustments: [
+          if (bill.discount > 0) ('Discount', -bill.discount),
+          if (bill.taxPercent > 0)
+            (
+              'Tax (${bill.taxPercent.toStringAsFixed(bill.taxPercent % 1 == 0 ? 0 : 1)}%)',
+              bill.taxAmount
+            ),
+        ],
+        total: bill.finalAmount,
+        paid: bill.paid,
+        due: bill.due,
+        note: bill.notes,
+      );
+    await showBillActions(
+      context,
+      pdf: pdf,
+      heading: bill.invoiceNo,
+      subheading: '${bill.library.name} • ${BillData.when(bill.date)}',
+    );
+  }
+
   // ---- an itemised invoice -------------------------------------------
   Widget _itemTable() {
     return Column(
@@ -374,6 +550,22 @@ class MemberBillScreen extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 10),
+        if (bill.startDate != null || bill.expiryDate != null)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppColors.scaffold,
+              borderRadius: BorderRadius.circular(AppColors.rMd),
+            ),
+            child: Row(
+              children: [
+                Expanded(child: _dateCell('Plan Start', bill.startDate)),
+                Expanded(child: _dateCell('Expiry Date', bill.expiryDate)),
+              ],
+            ),
+          ),
         ...bill.items.map((i) => Padding(
               padding: const EdgeInsets.only(bottom: 9),
               child: Row(
@@ -483,14 +675,13 @@ class MemberBillScreen extends StatelessWidget {
         const SizedBox(width: 12),
         Expanded(
           child: ElevatedButton.icon(
-            onPressed: () => Share.share(bill.asText(),
-                subject: 'Invoice ${bill.invoiceNo}'),
+            onPressed: () => _sharePdf(context),
             style: ElevatedButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 14),
             ),
-            icon: const Icon(Icons.ios_share_rounded,
+            icon: const Icon(Icons.picture_as_pdf_rounded,
                 size: 18, color: Colors.white),
-            label: Text('Share',
+            label: Text('Share PDF',
                 style: GoogleFonts.lexend(
                     fontWeight: FontWeight.w700, color: Colors.white)),
           ),

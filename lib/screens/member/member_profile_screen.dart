@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -8,6 +10,7 @@ import '../../models/models.dart';
 import '../../services/member_auth_service.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/common.dart';
+import '../../widgets/library_logo.dart';
 import '../auth_gate.dart';
 import 'member_id_card_screen.dart';
 import 'member_library_screen.dart';
@@ -54,6 +57,48 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
   }
 
   void _reload() => setState(() => _future = _load());
+
+  bool _uploading = false;
+
+  Future<void> _changePhoto() async {
+    final src = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: AppColors.card,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_rounded),
+              title: const Text('Take a selfie'),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_rounded),
+              title: const Text('Choose from gallery'),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (src == null) return;
+    final x = await ImagePicker().pickImage(
+        source: src,
+        imageQuality: 70,
+        maxWidth: 800,
+        preferredCameraDevice: CameraDevice.front);
+    if (x == null) return;
+    setState(() => _uploading = true);
+    final res = await MemberRepo.instance.updateMyPhoto(File(x.path));
+    if (!mounted) return;
+    setState(() => _uploading = false);
+    _toast(res.message);
+    if (res.ok) {
+      MemberAuthService.instance.revision.value++;
+      _reload();
+    }
+  }
 
   Future<void> _call(String phone) async {
     final digits = phone.replaceAll(RegExp(r'[^0-9+]'), '');
@@ -163,7 +208,40 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
         children: [
           Row(
             children: [
-              Avatar(name: name, url: me?.photoUrl, radius: 32),
+              GestureDetector(
+                onTap: _uploading ? null : _changePhoto,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Avatar(name: name, url: me?.photoUrl, radius: 32),
+                    if (_uploading)
+                      const Positioned.fill(
+                        child: CircleAvatar(
+                          backgroundColor: Colors.black38,
+                          child: SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white)),
+                        ),
+                      ),
+                    Positioned(
+                      right: -2,
+                      bottom: -2,
+                      child: Container(
+                        padding: const EdgeInsets.all(5),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 2),
+                        ),
+                        child: const Icon(Icons.camera_alt_rounded,
+                            size: 13, color: Colors.white),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               const SizedBox(width: 16),
               Expanded(
                 child: Column(
@@ -310,7 +388,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
       if (m.dob != null) ('Date of birth', DateFormat('d MMM yyyy').format(m.dob!)),
       if ((m.gender ?? '').isNotEmpty) ('Gender', m.gender!),
       if (m.email.isNotEmpty) ('Email', m.email),
-      if (m.phone.isNotEmpty) ('Mobile', m.phone),
+      if (m.phone.isNotEmpty) ('Mobile', displayPhone(m.phone)),
       if ((m.homePhone ?? '').isNotEmpty) ('Alternate phone', m.homePhone!),
       if ((m.address ?? '').isNotEmpty) ('Address', m.address!),
       if ((m.institute ?? '').isNotEmpty) ('Institute', m.institute!),
@@ -357,12 +435,8 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
         children: [
           Row(
             children: [
-              TintedIcon(
-                  icon: Icons.local_library_rounded,
-                  color: AppColors.primary,
-                  bg: AppColors.primary.withValues(alpha: 0.10),
-                  box: 42,
-                  size: 20),
+              LibraryLogo(
+                  url: lib.logoUrl, name: lib.name, size: 46, circle: true),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

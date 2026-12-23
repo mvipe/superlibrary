@@ -33,6 +33,67 @@ extension ReportTypeX on ReportType {
       };
 }
 
+/// Date range a report is filtered to: All, Today, Last 7 Days, This Month,
+/// Last Month or a Custom range.
+class ReportPeriod {
+  final int kind; // 0 all, 1 today, 2 last7, 3 thisMonth, 4 lastMonth, 5 custom
+  final DateTimeRange? custom;
+  const ReportPeriod(this.kind, [this.custom]);
+
+  static const all = ReportPeriod(0);
+  static const tabs = [
+    'All',
+    'Today',
+    'Last 7 Days',
+    'This Month',
+    'Last Month',
+    'Custom',
+  ];
+
+  bool get isAll => kind == 0;
+
+  /// Inclusive start / exclusive end, or null for "All".
+  (DateTime, DateTime)? get bounds {
+    final n = DateTime.now();
+    final today = DateTime(n.year, n.month, n.day);
+    return switch (kind) {
+      1 => (today, today.add(const Duration(days: 1))),
+      2 => (
+          today.subtract(const Duration(days: 6)),
+          today.add(const Duration(days: 1))
+        ),
+      3 => (DateTime(n.year, n.month, 1), DateTime(n.year, n.month + 1, 1)),
+      4 => (DateTime(n.year, n.month - 1, 1), DateTime(n.year, n.month, 1)),
+      5 when custom != null => (
+          DateTime(custom!.start.year, custom!.start.month, custom!.start.day),
+          DateTime(custom!.end.year, custom!.end.month, custom!.end.day)
+              .add(const Duration(days: 1)),
+        ),
+      _ => null,
+    };
+  }
+
+  bool contains(DateTime? d) {
+    final b = bounds;
+    if (b == null) return true;
+    if (d == null) return false;
+    return !d.isBefore(b.$1) && d.isBefore(b.$2);
+  }
+
+  /// Short caption under the tabs, e.g. "December 2026" or "1 Dec – 3 Dec 2026".
+  String get caption {
+    final b = bounds;
+    if (b == null) return 'All time';
+    if (kind == 3 || kind == 4) return DateFormat('MMMM yyyy').format(b.$1);
+    final last = b.$2.subtract(const Duration(days: 1));
+    if (kind == 1) return DateFormat('d MMM yyyy').format(b.$1);
+    return '${DateFormat('d MMM').format(b.$1)} – '
+        '${DateFormat('d MMM yyyy').format(last)}';
+  }
+
+  String get key => '$kind-${custom?.start}-${custom?.end}';
+}
+
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({super.key});
 
@@ -42,7 +103,26 @@ class ReportsScreen extends StatefulWidget {
 
 class _ReportsScreenState extends State<ReportsScreen> {
   ReportType _type = ReportType.overview;
+  ReportPeriod _period = ReportPeriod.all;
   int _refreshTick = 0;
+
+  /// Seats and Tax are current settings, not dated records — no date filter.
+  bool get _dated => _type != ReportType.seats && _type != ReportType.tax;
+
+  Future<void> _onPeriod(int i) async {
+    if (i == 5) {
+      final range = await showDateRangePicker(
+        context: context,
+        firstDate: DateTime(2020),
+        lastDate: DateTime.now().add(const Duration(days: 365)),
+        initialDateRange: _period.custom,
+      );
+      if (range != null) setState(() => _period = ReportPeriod(5, range));
+    } else {
+      setState(() => _period = ReportPeriod(i));
+    }
+  }
+
   final _rupee =
       NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
 
@@ -81,6 +161,41 @@ class _ReportsScreenState extends State<ReportsScreen> {
               onTap: _pickType,
             ),
           ),
+          if (_dated) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+              child: FilterTabs(
+                  tabs: ReportPeriod.tabs,
+                  selected: _period.kind,
+                  onChanged: _onPeriod),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+              child: Row(
+                children: [
+                  Icon(Icons.date_range_rounded,
+                      size: 15, color: AppColors.primary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(_period.caption,
+                        style: GoogleFonts.lexend(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.primary)),
+                  ),
+                  if (_period.kind == 5)
+                    GestureDetector(
+                      onTap: () => _onPeriod(5),
+                      child: Text('Change',
+                          style: GoogleFonts.lexend(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.inkSoft)),
+                    ),
+                ],
+              ),
+            ),
+          ],
           Expanded(
             child: RefreshIndicator(
               color: AppColors.primary,
@@ -89,7 +204,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 await Future.delayed(const Duration(milliseconds: 400));
               },
               child: KeyedSubtree(
-                key: ValueKey('$_type-$_refreshTick'),
+                key: ValueKey('$_type-${_period.key}-$_refreshTick'),
                 child: _body(),
               ),
             ),
@@ -101,14 +216,15 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   Widget _body() {
     return switch (_type) {
-      ReportType.overview => _OverviewReport(rupee: _rupee),
-      ReportType.collection => _CollectionReport(rupee: _rupee),
-      ReportType.payments => _PaymentsReport(rupee: _rupee),
-      ReportType.bookIssues => const _BookIssuesReport(),
-      ReportType.expenses => _ExpensesReport(rupee: _rupee),
+      ReportType.overview => _OverviewReport(rupee: _rupee, period: _period),
+      ReportType.collection =>
+        _CollectionReport(rupee: _rupee, period: _period),
+      ReportType.payments => _PaymentsReport(rupee: _rupee, period: _period),
+      ReportType.bookIssues => _BookIssuesReport(period: _period),
+      ReportType.expenses => _ExpensesReport(rupee: _rupee, period: _period),
       ReportType.seats => const _SeatsReport(),
       ReportType.tax => const _TaxReport(),
-      ReportType.members => const _MembersReport(),
+      ReportType.members => _MembersReport(period: _period),
     };
   }
 }
@@ -156,7 +272,49 @@ Widget _statCard(
         Text(label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.lexend(fontSize: 11.5, color: AppColors.inkSoft)),
+            style:
+                GoogleFonts.lexend(fontSize: 11.5, color: AppColors.inkSoft)),
+      ],
+    ),
+  );
+}
+
+/// Net Profit = collection − expenses for the selected period (same rule
+/// as the dashboard's Today / This month card).
+Widget _profitBanner(double collection, double expenses, ReportPeriod period,
+    NumberFormat rupee) {
+  final net = collection - expenses;
+  final up = net >= 0;
+  final color = up ? AppColors.success : AppColors.danger;
+  return Container(
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: up ? AppColors.successBg : AppColors.dangerBg,
+      borderRadius: BorderRadius.circular(AppColors.rLg),
+      border: Border.all(color: color.withValues(alpha: 0.35)),
+    ),
+    child: Row(
+      children: [
+        Icon(up ? Icons.trending_up_rounded : Icons.trending_down_rounded,
+            color: color, size: 28),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Net Profit • ${period.caption}',
+                  style: GoogleFonts.lexend(
+                      fontSize: 12, color: AppColors.inkSoft)),
+              Text('${net < 0 ? '−' : ''}${rupee.format(net.abs())}',
+                  style: GoogleFonts.lexend(
+                      fontSize: 22, fontWeight: FontWeight.w800, color: color)),
+              Text(
+                  'Collection ${rupee.format(collection)}  −  Expenses ${rupee.format(expenses)}',
+                  style: GoogleFonts.lexend(
+                      fontSize: 11.5, color: AppColors.inkSoft)),
+            ],
+          ),
+        ),
       ],
     ),
   );
@@ -170,19 +328,79 @@ Widget _loading() =>
 // =====================================================================
 class _OverviewReport extends StatefulWidget {
   final NumberFormat rupee;
-  const _OverviewReport({required this.rupee});
+  final ReportPeriod period;
+  const _OverviewReport({required this.rupee, required this.period});
   @override
   State<_OverviewReport> createState() => _OverviewReportState();
 }
 
 class _OverviewReportState extends State<_OverviewReport> {
-  late final Future<ReportData> _report = Repo.instance.reports();
+  late final Future<_Overview> _data = _load();
   late final Future<ChartSeries> _series = Repo.instance.issueReturnSeries();
+
+  Future<_Overview> _load() async {
+    final r = await Future.wait([
+      Repo.instance.allTransactions(),
+      Repo.instance.payments(),
+      Repo.instance.members(),
+      Repo.instance.expenses(),
+      Repo.instance.books(),
+    ]);
+    final p = widget.period;
+    final txns = (r[0] as List<Transaction>).where((t) => p.contains(t.time));
+    final pays = (r[1] as List<Payment>)
+        .where((x) => x.status == PaymentStatus.paid && p.contains(x.date));
+    final members =
+        (r[2] as List<Member>).where((m) => p.isAll || p.contains(m.joinedAt));
+    final expenses =
+        (r[3] as List<Expense>).where((e) => p.contains(e.spentOn));
+    final books = r[4] as List<Book>;
+
+    // Most-issued titles inside the period.
+    final counts = <String, int>{};
+    for (final t in txns.where((t) => !t.isReturn)) {
+      final k = t.bookId ?? t.bookTitle;
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+    final top = counts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final topBooks = <(Book, int)>[];
+    for (final e in top.take(3)) {
+      final match = books.where((b) => b.id == e.key || b.title == e.key);
+      final title =
+          txns.firstWhere((t) => (t.bookId ?? t.bookTitle) == e.key).bookTitle;
+      topBooks.add((
+        match.isNotEmpty
+            ? match.first
+            : Book(
+                id: e.key,
+                title: title,
+                author: '',
+                isbn: '',
+                totalCopies: 0,
+                availableCopies: 0),
+        e.value
+      ));
+    }
+
+    return _Overview(
+      issued: txns.where((t) => !t.isReturn).length,
+      returned: txns.where((t) => t.isReturn).length,
+      members: members.length,
+      collection: pays.fold<double>(0, (s, x) => s + x.amount),
+      fine: pays
+          .where((x) => x.type == PaymentType.fine)
+          .fold<double>(0, (s, x) => s + x.amount),
+      expenses: expenses.fold<double>(0, (s, e) => s + e.amount),
+      topBooks: topBooks,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<ReportData>(
-      future: _report,
+    final rupee = widget.rupee;
+    return FutureBuilder<_Overview>(
+      future: _data,
       builder: (context, snap) {
         if (!snap.hasData) return _loading();
         final r = snap.data!;
@@ -190,19 +408,39 @@ class _OverviewReportState extends State<_OverviewReport> {
           padding: const EdgeInsets.fromLTRB(18, 10, 18, 100),
           children: [
             _statRow([
-              _statCard('Books Issued', '${r.booksIssued}', AppColors.info,
+              _statCard('Books Issued', '${r.issued}', AppColors.info,
                   AppColors.infoBg, Icons.library_books_rounded),
-              _statCard('In Stock', '${r.booksReturned}', AppColors.success,
+              _statCard('Books Returned', '${r.returned}', AppColors.success,
                   AppColors.successBg, Icons.assignment_turned_in_rounded),
             ]),
             const SizedBox(height: 12),
             _statRow([
-              _statCard('Members', '${r.newMembers}', const Color(0xFF7C3AED),
-                  AppColors.tintPurple, Icons.groups_rounded),
-              _statCard('Fine Collected', widget.rupee.format(r.fineCollected),
-                  AppColors.warning, AppColors.warningBg,
-                  Icons.currency_rupee_rounded),
+              _statCard(
+                  widget.period.isAll ? 'Members' : 'New Members',
+                  '${r.members}',
+                  const Color(0xFF7C3AED),
+                  AppColors.tintPurple,
+                  Icons.groups_rounded),
+              _statCard(
+                  'Collection',
+                  rupee.format(r.collection),
+                  AppColors.success,
+                  AppColors.successBg,
+                  Icons.trending_up_rounded),
             ]),
+            const SizedBox(height: 12),
+            _statRow([
+              _statCard(
+                  'Fine Collected',
+                  rupee.format(r.fine),
+                  AppColors.warning,
+                  AppColors.warningBg,
+                  Icons.currency_rupee_rounded),
+              _statCard('Expenses', rupee.format(r.expenses), AppColors.danger,
+                  AppColors.dangerBg, Icons.account_balance_wallet_rounded),
+            ]),
+            const SizedBox(height: 12),
+            _profitBanner(r.collection, r.expenses, widget.period, rupee),
             const SizedBox(height: 22),
             const SectionHeader(title: 'Issued vs Returned (7 days)'),
             const SizedBox(height: 12),
@@ -228,11 +466,12 @@ class _OverviewReportState extends State<_OverviewReport> {
             const SizedBox(height: 12),
             if (r.topBooks.isEmpty)
               const EmptyState(
-                  icon: Icons.menu_book_rounded, title: 'No data yet')
+                  icon: Icons.menu_book_rounded,
+                  title: 'No books issued in this period')
             else
               ...r.topBooks.map((b) => Padding(
                     padding: const EdgeInsets.only(bottom: 12),
-                    child: _topBookTile(b),
+                    child: _topBookTile(b.$1, b.$2),
                   )),
           ],
         );
@@ -336,8 +575,7 @@ class _OverviewReportState extends State<_OverviewReport> {
         ],
       );
 
-  Widget _topBookTile(Book b) {
-    final issued = b.totalCopies - b.availableCopies;
+  Widget _topBookTile(Book b, int issued) {
     return PremiumCard(
       padding: const EdgeInsets.all(12),
       child: Row(
@@ -389,19 +627,35 @@ class _OverviewReportState extends State<_OverviewReport> {
   }
 }
 
+class _Overview {
+  final int issued, returned, members;
+  final double collection, fine, expenses;
+  final List<(Book, int)> topBooks;
+  const _Overview({
+    required this.issued,
+    required this.returned,
+    required this.members,
+    required this.collection,
+    required this.fine,
+    required this.expenses,
+    required this.topBooks,
+  });
+}
+
 // =====================================================================
 // COLLECTION
 // =====================================================================
 class _CollectionReport extends StatelessWidget {
   final NumberFormat rupee;
-  const _CollectionReport({required this.rupee});
+  final ReportPeriod period;
+  const _CollectionReport({required this.rupee, required this.period});
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<Payment>>(
       future: Repo.instance.payments(),
       builder: (context, snap) {
         if (!snap.hasData) return _loading();
-        final all = snap.data!;
+        final all = snap.data!.where((p) => period.contains(p.date)).toList();
         final paid = all.where((p) => p.status == PaymentStatus.paid);
         double total = paid.fold(0, (s, p) => s + p.amount);
         double cash = paid
@@ -429,7 +683,8 @@ class _CollectionReport extends StatelessWidget {
             ...paid.map((p) => _paymentTile(p, rupee)),
             if (paid.isEmpty)
               const EmptyState(
-                  icon: Icons.receipt_long_rounded, title: 'No collection yet'),
+                  icon: Icons.receipt_long_rounded,
+                  title: 'No collection in this period'),
           ],
         );
       },
@@ -442,17 +697,20 @@ class _CollectionReport extends StatelessWidget {
 // =====================================================================
 class _PaymentsReport extends StatelessWidget {
   final NumberFormat rupee;
-  const _PaymentsReport({required this.rupee});
+  final ReportPeriod period;
+  const _PaymentsReport({required this.rupee, required this.period});
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<Payment>>(
       future: Repo.instance.payments(),
       builder: (context, snap) {
         if (!snap.hasData) return _loading();
-        final all = snap.data!;
+        final all = snap.data!.where((p) => period.contains(p.date)).toList();
         final paidN = all.where((p) => p.status == PaymentStatus.paid).length;
-        final pendN = all.where((p) => p.status == PaymentStatus.pending).length;
-        final overN = all.where((p) => p.status == PaymentStatus.overdue).length;
+        final pendN =
+            all.where((p) => p.status == PaymentStatus.pending).length;
+        final overN =
+            all.where((p) => p.status == PaymentStatus.overdue).length;
         return ListView(
           padding: const EdgeInsets.fromLTRB(18, 10, 18, 100),
           children: [
@@ -465,12 +723,13 @@ class _PaymentsReport extends StatelessWidget {
                   AppColors.dangerBg, Icons.error_outline_rounded),
             ]),
             const SizedBox(height: 20),
-            SectionHeader(title: 'All payments (${all.length})'),
+            SectionHeader(title: 'Payments (${all.length})'),
             const SizedBox(height: 12),
             ...all.map((p) => _paymentTile(p, rupee)),
             if (all.isEmpty)
               const EmptyState(
-                  icon: Icons.payments_rounded, title: 'No payments yet'),
+                  icon: Icons.payments_rounded,
+                  title: 'No payments in this period'),
           ],
         );
       },
@@ -482,14 +741,16 @@ class _PaymentsReport extends StatelessWidget {
 // BOOK ISSUES / RETURNS
 // =====================================================================
 class _BookIssuesReport extends StatelessWidget {
-  const _BookIssuesReport();
+  final ReportPeriod period;
+  const _BookIssuesReport({required this.period});
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<Transaction>>(
-      future: Repo.instance.monthTransactions(),
+      future: Repo.instance.allTransactions(),
       builder: (context, snap) {
         if (!snap.hasData) return _loading();
-        final txns = snap.data!..sort((a, b) => b.time.compareTo(a.time));
+        final txns = snap.data!.where((t) => period.contains(t.time)).toList()
+          ..sort((a, b) => b.time.compareTo(a.time));
         final issued = txns.where((t) => !t.isReturn).length;
         final returned = txns.where((t) => t.isReturn).length;
         return ListView(
@@ -502,7 +763,7 @@ class _BookIssuesReport extends StatelessWidget {
                   AppColors.successBg, Icons.south_west_rounded),
             ]),
             const SizedBox(height: 20),
-            SectionHeader(title: 'This month (${txns.length})'),
+            SectionHeader(title: 'Issues & returns (${txns.length})'),
             const SizedBox(height: 12),
             ...txns.map((t) => Padding(
                   padding: const EdgeInsets.only(bottom: 12),
@@ -558,7 +819,7 @@ class _BookIssuesReport extends StatelessWidget {
             if (txns.isEmpty)
               const EmptyState(
                   icon: Icons.swap_horiz_rounded,
-                  title: 'No issues/returns this month'),
+                  title: 'No issues / returns in this period'),
           ],
         );
       },
@@ -571,22 +832,24 @@ class _BookIssuesReport extends StatelessWidget {
 // =====================================================================
 class _ExpensesReport extends StatelessWidget {
   final NumberFormat rupee;
-  const _ExpensesReport({required this.rupee});
+  final ReportPeriod period;
+  const _ExpensesReport({required this.rupee, required this.period});
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<Expense>>(
       future: Repo.instance.expenses(),
       builder: (context, snap) {
         if (!snap.hasData) return _loading();
-        final all = snap.data!;
+        final all =
+            snap.data!.where((e) => period.contains(e.spentOn)).toList();
         final total = all.fold<double>(0, (s, e) => s + e.amount);
         return ListView(
           padding: const EdgeInsets.fromLTRB(18, 10, 18, 100),
           children: [
-            _heroTotal('Total Expenses', rupee.format(total),
-                '${all.length} entries'),
+            _heroTotal(
+                'Total Expenses', rupee.format(total), '${all.length} entries'),
             const SizedBox(height: 20),
-            SectionHeader(title: 'All expenses (${all.length})'),
+            SectionHeader(title: 'Expenses (${all.length})'),
             const SizedBox(height: 12),
             ...all.map((e) => Padding(
                   padding: const EdgeInsets.only(bottom: 12),
@@ -622,7 +885,7 @@ class _ExpensesReport extends StatelessWidget {
             if (all.isEmpty)
               const EmptyState(
                   icon: Icons.account_balance_wallet_rounded,
-                  title: 'No expenses yet'),
+                  title: 'No expenses in this period'),
           ],
         );
       },
@@ -638,13 +901,13 @@ class _SeatsReport extends StatelessWidget {
 
   Future<List<(Shift, int)>> _load() async {
     final shifts = await Repo.instance.shifts();
-    return Future.wait(shifts.map((s) async =>
-        (s, (await Repo.instance.allotments(s.name)).length)));
+    return Future.wait(shifts.map(
+        (s) async => (s, (await Repo.instance.allotments(s.name)).length)));
   }
 
   @override
   Widget build(BuildContext context) {
-    final total = SupabaseService.instance.library?.totalSeats ?? 30;
+    final total = SupabaseService.instance.library?.effectiveTotalSeats ?? 30;
     return FutureBuilder<List<(Shift, int)>>(
       future: _load(),
       builder: (context, snap) {
@@ -688,8 +951,7 @@ class _SeatsReport extends StatelessWidget {
                           value: pct.toDouble(),
                           minHeight: 8,
                           backgroundColor: AppColors.divider,
-                          valueColor:
-                              AlwaysStoppedAnimation(AppColors.primary),
+                          valueColor: AlwaysStoppedAnimation(AppColors.primary),
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -770,14 +1032,18 @@ class _TaxReport extends StatelessWidget {
 // MEMBERS
 // =====================================================================
 class _MembersReport extends StatelessWidget {
-  const _MembersReport();
+  final ReportPeriod period;
+  const _MembersReport({required this.period});
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<Member>>(
       future: Repo.instance.members(),
       builder: (context, snap) {
         if (!snap.hasData) return _loading();
-        final all = snap.data!;
+        // Dated filters show members who JOINED in that period.
+        final all = Repo.sortByStatus(snap.data!
+            .where((m) => period.isAll || period.contains(m.joinedAt))
+            .toList());
         int c(MemberStatus s) => all.where((m) => m.status == s).length;
         return ListView(
           padding: const EdgeInsets.fromLTRB(18, 10, 18, 100),
@@ -785,15 +1051,24 @@ class _MembersReport extends StatelessWidget {
             _statRow([
               _statCard('Total', '${all.length}', AppColors.info,
                   AppColors.infoBg, Icons.groups_rounded),
-              _statCard('Active', '${c(MemberStatus.active)}',
-                  AppColors.success, AppColors.successBg,
+              _statCard(
+                  'Active',
+                  '${c(MemberStatus.active)}',
+                  AppColors.success,
+                  AppColors.successBg,
                   Icons.check_circle_rounded),
-              _statCard('Expired', '${c(MemberStatus.expired)}',
-                  AppColors.danger, AppColors.dangerBg,
+              _statCard(
+                  'Expired',
+                  '${c(MemberStatus.expired)}',
+                  AppColors.danger,
+                  AppColors.dangerBg,
                   Icons.error_outline_rounded),
             ]),
             const SizedBox(height: 20),
-            SectionHeader(title: 'All members (${all.length})'),
+            SectionHeader(
+                title: period.isAll
+                    ? 'All members (${all.length})'
+                    : 'Joined in this period (${all.length})'),
             const SizedBox(height: 12),
             ...all.map((m) => Padding(
                   padding: const EdgeInsets.only(bottom: 12),
@@ -801,7 +1076,7 @@ class _MembersReport extends StatelessWidget {
                     padding: const EdgeInsets.all(12),
                     child: Row(
                       children: [
-                        Avatar(name: m.name, radius: 20),
+                        Avatar(name: m.name, url: m.photoUrl, radius: 20),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Column(
@@ -831,8 +1106,11 @@ class _MembersReport extends StatelessWidget {
                   ),
                 )),
             if (all.isEmpty)
-              const EmptyState(
-                  icon: Icons.groups_rounded, title: 'No members yet'),
+              EmptyState(
+                  icon: Icons.groups_rounded,
+                  title: period.isAll
+                      ? 'No members yet'
+                      : 'No members joined in this period'),
           ],
         );
       },
@@ -884,7 +1162,7 @@ Widget _paymentTile(Payment p, NumberFormat rupee) {
       padding: const EdgeInsets.all(12),
       child: Row(
         children: [
-          Avatar(name: p.memberName, radius: 20),
+          Avatar(name: p.memberName, url: p.photoUrl, radius: 20),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -896,7 +1174,7 @@ Widget _paymentTile(Payment p, NumberFormat rupee) {
                     style: GoogleFonts.lexend(
                         fontWeight: FontWeight.w700, fontSize: 14)),
                 Text(
-                    '${p.typeLabel} • ${p.method} • ${DateFormat('d MMM').format(p.date)}',
+                    '${p.titleWithNote} • ${p.method} • ${DateFormat('d MMM').format(p.date)}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.lexend(

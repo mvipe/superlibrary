@@ -1,14 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_theme.dart';
 import '../../models/models.dart';
 import '../../data/repo.dart';
 import '../../widgets/common.dart';
+import '../../widgets/library_logo.dart';
+import '../../services/supabase_service.dart';
 import 'member_form.dart';
 
 class MembersScreen extends StatefulWidget {
-  const MembersScreen({super.key});
+  /// Fee filter to open on: 0 All, 1 Paid, 2 Pending Dues, 3 Advance.
+  final int initialFee;
+  const MembersScreen({super.key, this.initialFee = 0});
 
   @override
   State<MembersScreen> createState() => _MembersScreenState();
@@ -20,16 +25,46 @@ class _MembersScreenState extends State<MembersScreen> {
   late Future<List<Member>> _future;
   static const _tabs = ['All', 'Active', 'Inactive', 'Expired'];
 
+  /// Fee position per member (Paid / Pending Dues / Advance) — like
+  /// SuperCoaching's student list.
+  Map<String, FeeSummary> _sums = {};
+  late int _fee = widget.initialFee;
+  static const _feeTabs = ['All', 'Paid', 'Pending Dues', 'Advance'];
+  final _rupee =
+      NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+
   @override
   void initState() {
     super.initState();
     _future = Repo.instance.members();
+    _loadFees();
   }
 
-  void _reload() => setState(() => _future = Repo.instance.members());
+  Future<void> _loadFees() async {
+    try {
+      final m = await Repo.instance.feeSummaries();
+      if (mounted) setState(() => _sums = m);
+    } catch (_) {}
+  }
+
+  void _reload() {
+    setState(() => _future = Repo.instance.members());
+    _loadFees();
+  }
+
+  bool _feeMatch(Member m) {
+    final f = _sums[m.id];
+    return switch (_fee) {
+      1 => f?.state == FeeState.paid,
+      2 => f?.state.owes ?? false,
+      3 => f?.state == FeeState.advance,
+      _ => true,
+    };
+  }
 
   List<Member> _apply(List<Member> list) {
-    var l = list;
+    // "All" tab: Active first, then Inactive, then Expired.
+    var l = Repo.sortByStatus(list);
     if (_filter == 1) {
       l = l.where((m) => m.status == MemberStatus.active).toList();
     }
@@ -39,6 +74,7 @@ class _MembersScreenState extends State<MembersScreen> {
     if (_filter == 3) {
       l = l.where((m) => m.status == MemberStatus.expired).toList();
     }
+    if (_fee != 0) l = l.where(_feeMatch).toList();
     if (_query.isNotEmpty) {
       final q = _query.toLowerCase();
       l = l
@@ -62,6 +98,7 @@ class _MembersScreenState extends State<MembersScreen> {
         _query = '';
         _future = Repo.instance.members();
       });
+      _loadFees();
     }
   }
 
@@ -75,7 +112,32 @@ class _MembersScreenState extends State<MembersScreen> {
     return Scaffold(
       backgroundColor: AppColors.scaffold,
       appBar: AppBar(
-        title: const Text('Members'),
+        // The library profile (logo + name) heads the members list.
+        title: Row(
+          children: [
+            LibraryLogo(
+                url: SupabaseService.instance.library?.logoUrl,
+                name: SupabaseService.instance.library?.name ?? '',
+                size: 34),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Members'),
+                  Text(SupabaseService.instance.library?.name ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.lexend(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.inkSoft)),
+                ],
+              ),
+            ),
+          ],
+        ),
         leading: Navigator.canPop(context)
             ? IconButton(
                 icon: const Icon(Icons.arrow_back_rounded),
@@ -102,6 +164,8 @@ class _MembersScreenState extends State<MembersScreen> {
               all.where((m) => m.status == MemberStatus.active).length;
           final expired =
               all.where((m) => m.status == MemberStatus.expired).length;
+          final inactive =
+              all.where((m) => m.status == MemberStatus.inactive).length;
           final filtered = _apply(all);
 
           return Column(
@@ -115,6 +179,9 @@ class _MembersScreenState extends State<MembersScreen> {
                     const SizedBox(width: 10),
                     _miniStat('Active', '$active', AppColors.success,
                         AppColors.successBg),
+                    const SizedBox(width: 10),
+                    _miniStat('Inactive', '$inactive', AppColors.inkSoft,
+                        AppColors.divider),
                     const SizedBox(width: 10),
                     _miniStat('Expired', '$expired', AppColors.danger,
                         AppColors.dangerBg),
@@ -141,6 +208,54 @@ class _MembersScreenState extends State<MembersScreen> {
                     selected: _filter,
                     onChanged: (i) => setState(() => _filter = i)),
               ),
+              const SizedBox(height: 10),
+              // ---- fees: All · Paid · Pending Dues · Advance --------------
+              SizedBox(
+                height: 34,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  itemCount: _feeTabs.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) {
+                    final n = i == 0
+                        ? all.length
+                        : all.where((m) {
+                            final f = _sums[m.id];
+                            return switch (i) {
+                              1 => f?.state == FeeState.paid,
+                              2 => f?.state.owes ?? false,
+                              _ => f?.state == FeeState.advance,
+                            };
+                          }).length;
+                    final sel = _fee == i;
+                    final c = [
+                      AppColors.primary,
+                      AppColors.success,
+                      AppColors.danger,
+                      AppColors.info
+                    ][i];
+                    return GestureDetector(
+                      onTap: () => setState(() => _fee = i),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: sel ? c : AppColors.card,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                              color: sel ? c : AppColors.border),
+                        ),
+                        child: Text('${_feeTabs[i]} ($n)',
+                            style: GoogleFonts.lexend(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: sel ? Colors.white : AppColors.inkSoft)),
+                      ),
+                    );
+                  },
+                ),
+              ),
               const SizedBox(height: 14),
               Expanded(
                 child: RefreshIndicator(
@@ -149,6 +264,7 @@ class _MembersScreenState extends State<MembersScreen> {
                     final f = Repo.instance.members();
                     setState(() => _future = f);
                     await f;
+                    await _loadFees();
                   },
                   child: filtered.isEmpty
                       ? ListView(
@@ -214,6 +330,22 @@ class _MembersScreenState extends State<MembersScreen> {
     );
   }
 
+  Widget _feeChip(FeeSummary f) {
+    final text = switch (f.state) {
+      FeeState.pending || FeeState.overdue => 'Due ${_rupee.format(f.dues)}',
+      FeeState.advance => 'Adv. ${_rupee.format(f.advance)}',
+      _ => 'Paid',
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+          color: f.state.bg, borderRadius: BorderRadius.circular(6)),
+      child: Text(text,
+          style: GoogleFonts.lexend(
+              fontSize: 10.5, fontWeight: FontWeight.w700, color: f.state.color)),
+    );
+  }
+
   Widget _memberTile(Member m) {
     return PremiumCard(
       padding: const EdgeInsets.all(12),
@@ -248,7 +380,11 @@ class _MembersScreenState extends State<MembersScreen> {
                             shape: BoxShape.circle)),
                     const SizedBox(width: 6),
                     Flexible(
-                      child: Text(m.email.isEmpty ? m.phone : m.email,
+                      child: Text(
+                          [
+                            if ((m.seatNo ?? '').isNotEmpty) 'Seat ${m.seatNo}',
+                            m.email.isEmpty ? displayPhone(m.phone) : m.email,
+                          ].join('  •  '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: GoogleFonts.lexend(
@@ -256,6 +392,16 @@ class _MembersScreenState extends State<MembersScreen> {
                     ),
                   ],
                 ),
+                if (_sums[m.id]?.paidTill != null &&
+                    _sums[m.id]!.state != FeeState.inactive) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                      _sums[m.id]!.state.owes
+                          ? 'Plan ended ${DateFormat('d MMM').format(_sums[m.id]!.paidTill!)}'
+                          : 'Paid till ${DateFormat('d MMM yyyy').format(_sums[m.id]!.paidTill!)}',
+                      style: GoogleFonts.lexend(
+                          fontSize: 11, color: _sums[m.id]!.state.color)),
+                ],
               ],
             ),
           ),
@@ -266,6 +412,11 @@ class _MembersScreenState extends State<MembersScreen> {
                   label: m.status.label,
                   color: m.status.color,
                   bg: m.status.bg),
+              if (_sums[m.id] != null &&
+                  _sums[m.id]!.state != FeeState.inactive) ...[
+                const SizedBox(height: 4),
+                _feeChip(_sums[m.id]!),
+              ],
               const SizedBox(height: 2),
               PopupMenuButton<String>(
                 icon: const Icon(Icons.more_vert_rounded,

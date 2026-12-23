@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/supabase_config.dart';
 import '../models/models.dart';
 import '../services/supabase_service.dart';
+import '../theme/app_colors.dart';
 
 /// Single data API for the whole app.
 ///
@@ -43,14 +44,130 @@ class Repo {
   // =====================================================================
   // MEMBERS
   // =====================================================================
+  /// Every member of the current library, newest first, with [Member.status]
+  /// already resolved to the real-time status (a lapsed plan reads Expired,
+  /// a renewed one reads Active again).
+  /// memberId -> photo URL, refreshed every time members are loaded, so any
+  /// list (payments, seats, issues, requests…) can show the member's photo.
+  final Map<String, String> _photos = {};
+  String? photoOf(String? memberId) =>
+      memberId == null ? null : _photos[memberId];
+
   Future<List<Member>> members() async {
-    if (!live) return List.of(_members);
-    final rows = await _c
-        .from('members')
-        .select()
-        .eq('library_id', _lib)
-        .order('created_at', ascending: false);
-    return (rows as List).map((e) => Member.fromMap(e)).toList();
+    List<Member> list;
+    if (!live) {
+      list = List.of(_members);
+    } else {
+      final rows = await _c
+          .from('members')
+          .select()
+          .eq('library_id', _lib)
+          .order('created_at', ascending: false);
+      list = (rows as List).map((e) => Member.fromMap(e)).toList();
+    }
+    for (final m in list) {
+      final u = (m.photoUrl ?? '').trim();
+      if (u.isEmpty) {
+        _photos.remove(m.id);
+      } else {
+        _photos[m.id] = u;
+      }
+    }
+    return list
+        .map((m) => m.effectiveStatus == m.status
+            ? m
+            : m.copyWith(status: m.effectiveStatus))
+        .toList();
+  }
+
+  /// Active first, then Inactive, then Expired — keeping the incoming order
+  /// (newest first) inside each group.
+  static List<Member> sortByStatus(List<Member> list) {
+    final indexed = list.asMap().entries.toList()
+      ..sort((a, b) {
+        final r = a.value.statusRank.compareTo(b.value.statusRank);
+        return r != 0 ? r : a.key.compareTo(b.key);
+      });
+    return indexed.map((e) => e.value).toList();
+  }
+
+  /// True when another member of this library already uses [code].
+  Future<bool> memberCodeExists(String code, {String? exceptId}) async {
+    final c = code.trim().toLowerCase();
+    if (c.isEmpty) return false;
+    final list = await members();
+    return list.any(
+        (m) => m.id != exceptId && m.memberCode.trim().toLowerCase() == c);
+  }
+
+  /// The shifts a member's seat is booked under: every plan they hold, or
+  /// Full Day for a VIP (no plan) member. A Full Day plan covers every slot,
+  /// so it is booked on its own.
+  static List<String> seatShiftsFor(Member m) {
+    final names = m.planNames;
+    if (names.isEmpty || names.contains('Full Day')) return const ['Full Day'];
+    return names;
+  }
+
+  /// First shift of [seatShiftsFor] — kept for older callers.
+  static String seatShiftFor(Member m) => seatShiftsFor(m).first;
+
+  /// Who already holds [seatNo] for a shift that clashes with [shift] — or
+  /// null when the seat is free. [exceptMemberId] ignores the member being
+  /// edited, so keeping your own seat is not a clash.
+  Future<String?> seatHolder(int seatNo, String shift,
+      {String? exceptMemberId}) async {
+    final allot = await allSeatAllotments();
+    for (final a in allot) {
+      if (a.seatNo != seatNo || a.memberId == exceptMemberId) continue;
+      if (seatShiftsConflict(a.shift, shift)) {
+        return '${a.memberName} (${a.shift})';
+      }
+    }
+    // Members saved with a seat number that never made it into the seat
+    // chart (older data) still count.
+    final list = await members();
+    for (final m in list) {
+      if (m.id == exceptMemberId) continue;
+      if (m.status == MemberStatus.expired) continue;
+      final n = int.tryParse((m.seatNo ?? '').trim());
+      if (n != seatNo) continue;
+      for (final other in seatShiftsFor(m)) {
+        if (seatShiftsConflict(other, shift)) return '${m.name} ($other)';
+      }
+    }
+    return null;
+  }
+
+  /// First member holding [seatNo] in a slot that clashes with any of
+  /// [shifts], or null when the seat is free for all of them.
+  Future<String?> seatHolderAny(int seatNo, List<String> shifts,
+      {String? exceptMemberId}) async {
+    for (final s in shifts) {
+      final h = await seatHolder(seatNo, s, exceptMemberId: exceptMemberId);
+      if (h != null) return h;
+    }
+    return null;
+  }
+
+  /// Makes the seat chart match the member: frees whatever seat they held
+  /// and books [seatNo] for every one of [shifts]. A null / zero seat just
+  /// frees it.
+  Future<void> syncMemberSeat(Member m, int? seatNo, List<String> shifts) async {
+    final want = shifts.contains('Full Day') ? const ['Full Day'] : shifts;
+    final mine =
+        (await allSeatAllotments()).where((a) => a.memberId == m.id).toList();
+    bool keep(SeatAllotment a) => a.seatNo == seatNo && want.contains(a.shift);
+    for (final a in mine) {
+      if (!keep(a)) await _deleteAllotment(a.id);
+    }
+    if (seatNo != null && seatNo > 0) {
+      for (final s in want) {
+        if (mine.any((a) => a.seatNo == seatNo && a.shift == s)) continue;
+        await allotSeat(seatNo, s, m, updateMember: false);
+      }
+    }
+    _bump();
   }
 
   Future<String> nextMemberCode() async {
@@ -95,6 +212,7 @@ class Repo {
   Future<void> deleteMember(String id) async {
     if (!live) {
       _members.removeWhere((x) => x.id == id);
+      _allotments.removeWhere((a) => a.memberId == id);
     } else {
       await _c.from('members').delete().eq('id', id);
     }
@@ -165,6 +283,57 @@ class Repo {
     _bump();
   }
 
+  // ---- book categories ---------------------------------------------------
+  final List<String> _categories = [];
+
+  /// Categories to offer in the book form: the ones the owner created plus
+  /// any already used on a book. Works even before the categories table
+  /// exists (then only the used ones are listed).
+  Future<List<String>> bookCategories() async {
+    final out = <String>{'General'};
+    if (!live) {
+      out.addAll(_categories);
+    } else {
+      try {
+        final rows = await _c
+            .from('book_categories')
+            .select('name')
+            .eq('library_id', _lib)
+            .order('name', ascending: true);
+        for (final r in rows as List) {
+          final n = (r['name'] ?? '').toString().trim();
+          if (n.isNotEmpty) out.add(n);
+        }
+      } catch (_) {
+        // book_categories table not created yet — fall back silently.
+      }
+    }
+    for (final b in await books()) {
+      if (b.category.trim().isNotEmpty) out.add(b.category.trim());
+    }
+    final list = out.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return list;
+  }
+
+  Future<void> addBookCategory(String name) async {
+    final n = name.trim();
+    if (n.isEmpty) return;
+    if (!live) {
+      if (!_categories.any((c) => c.toLowerCase() == n.toLowerCase())) {
+        _categories.add(n);
+      }
+    } else {
+      final existing = await bookCategories();
+      if (!existing.any((c) => c.toLowerCase() == n.toLowerCase())) {
+        await _c
+            .from('book_categories')
+            .insert({'library_id': _lib, 'name': n});
+      }
+    }
+    _bump();
+  }
+
   Book newBook({
     required String title,
     required String author,
@@ -172,6 +341,7 @@ class Repo {
     required String category,
     required int copies,
     required Color accent,
+    String? coverUrl,
   }) =>
       Book(
         id: _id(),
@@ -181,27 +351,361 @@ class Repo {
         category: category,
         totalCopies: copies,
         availableCopies: copies,
+        coverUrl: coverUrl,
         accent: accent,
       );
 
   // =====================================================================
   // PAYMENTS
   // =====================================================================
+  /// All payments, newest first. An unpaid fee has a due date:
+  ///   * the member's "Due Amount Reminder" date, when the owner set one;
+  ///   * otherwise the day their current plan ends (expiry date).
+  /// It is **Pending** up to and including that day, and **Overdue** only
+  /// after it has passed. With neither date it simply stays Pending.
   Future<List<Payment>> payments() async {
-    if (!live) return List.of(_payments);
-    final rows = await _c
-        .from('payments')
-        .select()
-        .eq('library_id', _lib)
-        .order('created_at', ascending: false);
-    return (rows as List).map((e) => Payment.fromMap(e)).toList();
+    List<Payment> list;
+    final reminders = <String, DateTime?>{};
+    final expiries = <String, DateTime?>{};
+    if (!live) {
+      list = List.of(_payments);
+      for (final m in _members) {
+        reminders[m.id] = m.dueReminder ?? m.expiresAt;
+        expiries[m.id] = m.expiresAt;
+      }
+    } else {
+      final rows = await _c
+          .from('payments')
+          .select()
+          .eq('library_id', _lib)
+          .order('created_at', ascending: false);
+      list = (rows as List).map((e) => Payment.fromMap(e)).toList();
+      if (list.isNotEmpty) {
+        final mrows = await _c
+            .from('members')
+            .select('id, due_reminder, expires_at')
+            .eq('library_id', _lib);
+        for (final r in mrows as List) {
+          final id = r['id'].toString();
+          expiries[id] = parseDbDate(r['expires_at']);
+          reminders[id] = parseDbDate(r['due_reminder']) ?? expiries[id];
+        }
+      }
+    }
+    if (_photos.isEmpty && list.isNotEmpty) {
+      try {
+        await members();
+      } catch (_) {}
+    }
+    final today = DateTime.now();
+    final startOfToday = DateTime(today.year, today.month, today.day);
+    return list.map((p) {
+      final photo = photoOf(p.memberId);
+      if (photo != null && p.photoUrl == null) p = p.copyWith(photoUrl: photo);
+      if (p.status != PaymentStatus.pending) return p;
+      final due = reminders[p.memberId];
+      if (due == null) return p;
+      final dueDay = DateTime(due.year, due.month, due.day);
+      return dueDay.isBefore(startOfToday)
+          ? p.copyWith(status: PaymentStatus.overdue)
+          : p;
+    }).toList();
+  }
+
+  Future<void> updatePayment(Payment p) async {
+    if (!live) {
+      final i = _payments.indexWhere((x) => x.id == p.id);
+      if (i != -1) _payments[i] = p;
+    } else {
+      await _c.from('payments').update({
+        'amount': p.amount,
+        // Overdue is worked out on read; the row itself stays pending/paid.
+        'status': p.status == PaymentStatus.paid ? 'paid' : 'pending',
+        'method': p.method,
+        'paid_at': p.status == PaymentStatus.paid
+            ? p.date.toUtc().toIso8601String()
+            : null,
+      }).eq('id', p.id);
+    }
+    _bump();
+  }
+
+  /// Unpaid (pending + overdue) fees of one member, oldest first.
+  Future<List<Payment>> outstandingFor(String memberId) async {
+    final list = (await payments())
+        .where((p) => p.memberId == memberId && p.isOutstanding)
+        .toList()
+      ..sort((a, b) => a.date.compareTo(b.date));
+    return list;
+  }
+
+  /// Collects [amount] from [member] (cash, UPI, Razorpay …).
+  ///
+  /// The money first clears the member's open dues, oldest first — a fully
+  /// covered due flips to Paid, a partly covered one is split into a Paid
+  /// part and a smaller Pending remainder. Anything left over is saved as a
+  /// fresh Paid payment of [type]. The member's due amount is updated too, so
+  /// the Pending / Overdue lists and the dashboard stay correct.
+  Future<void> collectPayment({
+    required Member member,
+    required double amount,
+    required String method,
+    PaymentType type = PaymentType.membership,
+    String note = '',
+  }) async {
+    var left = amount;
+    final now = DateTime.now();
+    if (type == PaymentType.membership) {
+      for (final due in await outstandingFor(member.id)) {
+        if (left <= 0) break;
+        if (left >= due.amount) {
+          await updatePayment(due.copyWith(
+              status: PaymentStatus.paid, method: method, date: now));
+          left -= due.amount;
+        } else {
+          await updatePayment(due.copyWith(
+              amount: due.amount - left, status: PaymentStatus.pending));
+          await addPayment(newPayment(
+              member: member,
+              type: due.type,
+              amount: left,
+              status: PaymentStatus.paid,
+              method: method));
+          left = 0;
+        }
+      }
+    }
+    final leftover = left;
+    if (left > 0) {
+      await addPayment(newPayment(
+              member: member,
+              type: type,
+              amount: left,
+              status: PaymentStatus.paid,
+              method: method)
+          .copyWith(note: note));
+    }
+    // Keep the member's stored due in step with what is still unpaid, and —
+    // like a real library — let money paid beyond the dues buy months:
+    // first any months used since the plan ended, then months ahead
+    // (Advance). Whatever is less than a month stays as credit (stored as a
+    // negative due) and is used automatically when the next month starts.
+    final stillOwed = (await outstandingFor(member.id))
+        .fold<double>(0, (s, p) => s + p.amount);
+    final hit = (await members()).where((m) => m.id == member.id);
+    if (hit.isEmpty) {
+      _bump();
+      return;
+    }
+    var fresh = hit.first;
+    var credit = fresh.dueAmount < 0 ? -fresh.dueAmount : 0.0;
+    if (type == PaymentType.membership && leftover > 0 && !fresh.isVip) {
+      final fee = monthlyFeeFor(fresh, await shifts());
+      if (fee > 0) {
+        final pool = credit + leftover;
+        final months = (pool / fee).floor();
+        credit = pool - months * fee;
+        if (months > 0) {
+          // Months continue from where the plan ended (months used since
+          // then are paid first). A member with no plan yet starts today.
+          final exp = fresh.expiresAt;
+          final base = exp ?? DateTime(now.year, now.month, now.day);
+          final until = addMonths(base, months);
+          fresh = fresh.copyWith(
+            expiresAt: until,
+            startDate: fresh.startDate ?? base,
+            status: until.isAfter(now) ? MemberStatus.active : fresh.status,
+          );
+        }
+      } else {
+        credit = 0;
+      }
+    }
+    final newDue = stillOwed - credit;
+    if ((fresh.dueAmount - newDue).abs() > 0.009 ||
+        fresh.expiresAt != hit.first.expiresAt) {
+      await updateMember(fresh.copyWith(dueAmount: newDue));
+    }
+    _bump();
+  }
+
+  // =====================================================================
+  // FEE ENGINE — Paid / Pending / Overdue / Advance, like a real library
+  // =====================================================================
+  static DateTime addMonths(DateTime d, int n) =>
+      DateTime(d.year, d.month + n, d.day, d.hour, d.minute);
+
+  /// Monthly fee of every plan the member holds (Morning + Evening …).
+  static double monthlyFeeFor(Member m, List<Shift> shifts) {
+    if (m.isVip) return 0;
+    final names = m.planNames;
+    return shifts
+        .where((s) => names.contains(s.name))
+        .fold<double>(0, (t, s) => t + s.fee);
+  }
+
+  /// Works out where a member stands today. Nothing is written — the
+  /// result moves on its own as the months pass: an Advance member becomes
+  /// Paid when the next month arrives, a Paid member becomes Overdue the day
+  /// the plan runs out unpaid, and every further month adds one more fee.
+  static FeeSummary summarize(Member m, double fee, List<Payment> open,
+      {DateTime? now}) {
+    final t = now ?? DateTime.now();
+    final rows = open.fold<double>(0, (s, p) => s + p.amount);
+    final rowsOverdue = open.any((p) => p.status == PaymentStatus.overdue);
+    var credit = m.dueAmount < 0 ? -m.dueAmount : 0.0;
+    final paidTill = m.expiresAt;
+
+    if (m.isVip) {
+      return FeeSummary(
+          state: rows > 0.5
+              ? (rowsOverdue ? FeeState.overdue : FeeState.pending)
+              : FeeState.paid,
+          monthlyFee: 0,
+          dues: rows,
+          paidTill: null);
+    }
+
+    // Months used after the plan ran out (each started month = one fee).
+    var accrued = 0.0;
+    var monthsOwed = 0;
+    // Only the library stops the fees: a member marked Inactive (left).
+    // Everyone else keeps getting a monthly fee after the plan ends.
+    final inactive = m.status == MemberStatus.inactive;
+    if (fee > 0 && paidTill != null && !inactive && !paidTill.isAfter(t)) {
+      while (!addMonths(paidTill, monthsOwed).isAfter(t)) {
+        monthsOwed++;
+      }
+      final owed = monthsOwed * fee;
+      accrued = owed > credit ? owed - credit : 0;
+      credit = owed > credit ? 0 : credit - owed;
+    }
+
+    final dues = rows + accrued;
+    if (dues > 0.5) {
+      return FeeSummary(
+        state: (rowsOverdue || accrued > 0) ? FeeState.overdue : FeeState.pending,
+        monthlyFee: fee,
+        dues: dues,
+        accrued: accrued,
+        monthsOwed: monthsOwed,
+        paidTill: paidTill,
+      );
+    }
+    if (paidTill == null) {
+      return FeeSummary(
+        state: fee > 0 && credit >= 1 ? FeeState.advance : FeeState.paid,
+        monthlyFee: fee,
+        paidTill: null,
+        advance: credit,
+      );
+    }
+    if (inactive) {
+      return FeeSummary(
+          state: FeeState.inactive, monthlyFee: fee, paidTill: paidTill);
+    }
+
+    // Covered until: plan end (+ whole months the credit still buys).
+    var cover = paidTill;
+    if (monthsOwed > 0) cover = addMonths(paidTill, monthsOwed);
+    var extra = 0;
+    if (fee > 0) {
+      extra = (credit / fee).floor();
+      cover = addMonths(cover, extra);
+    }
+    // The billing month running today (anchored on the plan's start day).
+    // Anything paid past its end — even ₹1 of credit — is Advance.
+    final anchor = m.startDate ?? m.joinedAt ?? paidTill;
+    var cycleEnd = anchor;
+    if (!anchor.isAfter(t)) {
+      var k = 1;
+      while (!addMonths(anchor, k).isAfter(t)) {
+        k++;
+      }
+      cycleEnd = addMonths(anchor, k);
+    }
+    var ahead = 0;
+    while (!addMonths(cycleEnd, ahead + 1).isAfter(cover)) {
+      ahead++;
+    }
+    // Part of a month paid past the billing month (plan end not on the
+    // anchor day), valued by days.
+    final afterWhole = addMonths(cycleEnd, ahead);
+    var partial = 0.0;
+    if (fee > 0 && cover.isAfter(afterWhole)) {
+      final next = addMonths(afterWhole, 1);
+      partial = fee *
+          cover.difference(afterWhole).inHours /
+          next.difference(afterWhole).inHours;
+    }
+    final leftover = fee > 0 ? credit - extra * fee : credit;
+    final advance = ahead * fee + partial + leftover;
+    return FeeSummary(
+      state: advance >= 1 ? FeeState.advance : FeeState.paid,
+      monthlyFee: fee,
+      paidTill: cover,
+      monthsAhead: ahead,
+      advance: advance,
+    );
+  }
+
+  /// Fee position of every member, keyed by member id.
+  Future<Map<String, FeeSummary>> feeSummaries() async {
+    final r = await Future.wait([members(), payments(), shifts()]);
+    final mem = r[0] as List<Member>;
+    final pays = r[1] as List<Payment>;
+    final sh = r[2] as List<Shift>;
+    final open = <String, List<Payment>>{};
+    for (final p in pays) {
+      if (p.status != PaymentStatus.paid && p.memberId != null) {
+        (open[p.memberId!] ??= []).add(p);
+      }
+    }
+    return {
+      for (final m in mem)
+        m.id: summarize(m, monthlyFeeFor(m, sh), open[m.id] ?? const []),
+    };
+  }
+
+  /// Payments with the Advance mark: the latest paid membership fee of every
+  /// member who is currently paid ahead.
+  Future<List<Payment>> paymentsMarked() async {
+    final r = await Future.wait([payments(), feeSummaries()]);
+    final pays = r[0] as List<Payment>;
+    final sums = r[1] as Map<String, FeeSummary>;
+    final latest = <String, String>{};
+    for (final p in pays) {
+      // list is newest first
+      if (p.status == PaymentStatus.paid &&
+          p.type == PaymentType.membership &&
+          p.memberId != null &&
+          !latest.containsKey(p.memberId)) {
+        latest[p.memberId!] = p.id;
+      }
+    }
+    return [
+      for (final p in pays)
+        (p.memberId != null &&
+                latest[p.memberId] == p.id &&
+                sums[p.memberId]?.state == FeeState.advance)
+            ? p.copyWith(isAdvance: true)
+            : p,
+    ];
   }
 
   Future<void> addPayment(Payment p) async {
     if (!live) {
       _payments.insert(0, p);
     } else {
-      await _c.from('payments').insert({...p.toMap(), 'library_id': _lib});
+      final row = {...p.toMap(), 'library_id': _lib};
+      if (p.note.trim().isNotEmpty) row['note'] = p.note.trim();
+      try {
+        await _c.from('payments').insert(row);
+      } on PostgrestException {
+        // note column missing (supabase_v11 not run) — save without it
+        row.remove('note');
+        await _c.from('payments').insert(row);
+      }
     }
     _bump();
   }
@@ -228,20 +732,40 @@ class Repo {
   // =====================================================================
   // ATTENDANCE
   // =====================================================================
-  Future<List<AttendanceEntry>> attendance() async {
-    if (!live) return List.of(_attendance);
-    final start = DateTime.now().copyWith(
-        hour: 0, minute: 0, second: 0, millisecond: 0, microsecond: 0);
+  /// Today's attendance.
+  Future<List<AttendanceEntry>> attendance() => attendanceOn(DateTime.now());
+
+  /// Attendance rows for one calendar [day], latest check-in first.
+  Future<List<AttendanceEntry>> attendanceOn(DateTime day) async {
+    final start = DateTime(day.year, day.month, day.day);
+    final end = start.add(const Duration(days: 1));
+    if (!live) {
+      return _attendance
+          .where((a) => !a.markedAt.isBefore(start) && a.markedAt.isBefore(end))
+          .toList()
+        ..sort((a, b) => b.markedAt.compareTo(a.markedAt));
+    }
     final rows = await _c
         .from('attendance')
         .select()
         .eq('library_id', _lib)
-        .gte('marked_at', start.toIso8601String())
+        .gte('marked_at', start.toUtc().toIso8601String())
+        .lt('marked_at', end.toUtc().toIso8601String())
         .order('marked_at', ascending: false);
     return (rows as List).map((e) => AttendanceEntry.fromMap(e)).toList();
   }
 
-  Future<void> markAttendance(Member m, AttendanceState state) async {
+  /// Checks [m] in. Returns false (and writes nothing) when they are already
+  /// inside the library today. A member marked Absent or Leave earlier today
+  /// has that mark turned into the check-in.
+  Future<bool> markAttendance(Member m, AttendanceState state) async {
+    if (state == AttendanceState.present) {
+      final today = (await attendance()).where((a) => a.memberId == m.id);
+      if (today.any((a) => a.isIn)) return false;
+      if (today.isNotEmpty && !today.any((a) => a.attended)) {
+        return setAttendanceStatus(m, AttendanceState.present);
+      }
+    }
     final entry = AttendanceEntry(
       id: _id(),
       memberId: m.id,
@@ -255,6 +779,92 @@ class Repo {
       await _c.from('attendance').insert({...entry.toMap(), 'library_id': _lib});
     }
     _bump();
+    return true;
+  }
+
+  /// Sets the member's attendance for [day] (today by default). Existing
+  /// records for that day are updated instead of duplicated. [at] is the
+  /// check-in time when marking someone Present.
+  Future<bool> setAttendanceStatus(
+    Member m,
+    AttendanceState state, {
+    DateTime? day,
+    DateTime? at,
+  }) async {
+    if (!{
+      AttendanceState.present,
+      AttendanceState.absent,
+      AttendanceState.leave,
+    }.contains(state)) {
+      throw ArgumentError.value(state, 'state', 'Not a daily attendance status');
+    }
+
+    final now = DateTime.now();
+    final picked = day ?? now;
+    final date = DateTime(picked.year, picked.month, picked.day);
+    final isToday = date == DateTime(now.year, now.month, now.day);
+    final rows = (await attendanceOn(date))
+        .where((a) => a.memberId == m.id)
+        .toList();
+
+    if (state == AttendanceState.present) {
+      if (rows.any((a) => a.attended)) return false;
+      final checkIn = at ?? (isToday ? now : date);
+      if (rows.isEmpty) {
+        await _insertStatus(m, state, checkIn);
+      } else {
+        await _changeStatus(rows.first, state, checkIn);
+      }
+    } else if (rows.isEmpty) {
+      await _insertStatus(m, state, date);
+    } else {
+      final stale =
+          rows.where((a) => a.state != state || a.isCheckedOut).toList();
+      if (stale.isEmpty) return false;
+      for (final a in stale) {
+        await _changeStatus(a, state, a.markedAt);
+      }
+    }
+    _bump();
+    return true;
+  }
+
+  Future<void> _insertStatus(
+      Member m, AttendanceState state, DateTime markedAt) async {
+    final entry = AttendanceEntry(
+      id: _id(),
+      memberId: m.id,
+      memberName: m.name,
+      markedAt: markedAt,
+      state: state,
+    );
+    if (!live) {
+      _attendance.insert(0, entry);
+    } else {
+      await _c.from('attendance').insert({...entry.toMap(), 'library_id': _lib});
+    }
+  }
+
+  Future<void> _changeStatus(
+      AttendanceEntry old, AttendanceState state, DateTime markedAt) async {
+    if (!live) {
+      final i = _attendance.indexWhere((a) => a.id == old.id);
+      if (i == -1) return;
+      _attendance[i] = AttendanceEntry(
+        id: old.id,
+        memberId: old.memberId,
+        memberName: old.memberName,
+        markedAt: markedAt,
+        state: state,
+        photoUrl: old.photoUrl,
+      );
+      return;
+    }
+    await _c.from('attendance').update({
+      'state': state.dbValue,
+      'marked_at': markedAt.toUtc().toIso8601String(),
+      'checked_out_at': null,
+    }).eq('id', old.id);
   }
 
   /// Updates an attendance row's state — used to "check out" a present member.
@@ -270,13 +880,32 @@ class Repo {
           markedAt: a.markedAt,
           state: state,
           photoUrl: a.photoUrl,
+          checkedOutAt:
+              state == AttendanceState.checkedOut ? DateTime.now() : null,
         );
       }
     } else {
-      await _c.from('attendance').update({'state': state.name}).eq('id', id);
+      final patch = <String, dynamic>{'state': state.dbValue};
+      if (state == AttendanceState.checkedOut) {
+        patch['checked_out_at'] = DateTime.now().toUtc().toIso8601String();
+      }
+      try {
+        await _c.from('attendance').update(patch).eq('id', id);
+      } on PostgrestException {
+        if (state != AttendanceState.checkedOut) rethrow;
+        // Database without the 'checked_out' status yet (v13 SQL not run):
+        // save it the older way, which still reads back as a check-out.
+        await _c
+            .from('attendance')
+            .update({...patch, 'state': 'absent'}).eq('id', id);
+      }
     }
     _bump();
   }
+
+  /// Checks a member out (keeps the check-in row, stamps the time).
+  Future<void> checkOut(String attendanceId) =>
+      updateAttendanceState(attendanceId, AttendanceState.checkedOut);
 
   // =====================================================================
   // TRANSACTIONS / ISSUE-RETURN
@@ -346,7 +975,7 @@ class Repo {
         .from('transactions')
         .select()
         .eq('library_id', _lib)
-        .gte('created_at', start.toIso8601String())
+        .gte('created_at', start.toUtc().toIso8601String())
         .order('created_at');
     return (rows as List).map((e) => Transaction.fromMap(e)).toList();
   }
@@ -462,6 +1091,10 @@ class Repo {
   // =====================================================================
   // SHIFTS
   // =====================================================================
+  /// Number of seats in the current library (preview helper).
+  Future<int> librarySeatCount() async =>
+      SupabaseService.instance.library?.totalSeats ?? 30;
+
   Future<List<Shift>> shifts() async {
     if (!live) return List.of(_shifts);
     var rows = await _c
@@ -545,7 +1178,8 @@ class Repo {
     return (rows as List).map((e) => SeatAllotment.fromMap(e)).toList();
   }
 
-  Future<void> allotSeat(int seatNo, String shift, Member m) async {
+  Future<void> allotSeat(int seatNo, String shift, Member m,
+      {bool updateMember = true}) async {
     // Block if the seat is already taken by a conflicting shift (Full Day vs
     // any slot, or the same slot).
     final existing = await allSeatAllotments();
@@ -553,6 +1187,14 @@ class Repo {
         (a) => a.seatNo == seatNo && seatShiftsConflict(a.shift, shift));
     if (clash) {
       throw Exception('Seat $seatNo is not available for $shift.');
+    }
+    // One member = one seat per time slot. Full Day covers every slot.
+    final own = existing.where(
+        (a) => a.memberId == m.id && seatShiftsConflict(a.shift, shift));
+    if (own.isNotEmpty) {
+      final o = own.first;
+      throw Exception('${m.name} already has seat ${o.seatNo} for ${o.shift}. '
+          'Free that seat first, or pick a different time slot.');
     }
     final a = SeatAllotment(
       id: _id(),
@@ -568,16 +1210,50 @@ class Repo {
           .from('seat_allotments')
           .insert({...a.toMap(), 'library_id': _lib});
     }
+    // Allotting from the seat chart also writes the seat onto the member, so
+    // the member profile and the chart never disagree.
+    if (updateMember && m.seatNo != '$seatNo') {
+      await _setMemberSeat(m.id, '$seatNo');
+    }
     _bump();
   }
 
   Future<void> freeSeat(String allotmentId) async {
-    if (!live) {
-      _allotments.removeWhere((a) => a.id == allotmentId);
-    } else {
-      await _c.from('seat_allotments').delete().eq('id', allotmentId);
+    final match =
+        (await allSeatAllotments()).where((a) => a.id == allotmentId).toList();
+    await _deleteAllotment(allotmentId);
+    if (match.isNotEmpty) {
+      final a = match.first;
+      final mem = (await members()).where((m) => m.id == a.memberId);
+      if (mem.isNotEmpty && mem.first.seatNo == '${a.seatNo}') {
+        await _setMemberSeat(a.memberId, '');
+      }
     }
     _bump();
+  }
+
+  Future<void> _deleteAllotment(String id) async {
+    if (!live) {
+      _allotments.removeWhere((a) => a.id == id);
+    } else {
+      await _c.from('seat_allotments').delete().eq('id', id);
+    }
+  }
+
+  Future<void> _setMemberSeat(String memberId, String seat) async {
+    if (!live) {
+      final i = _members.indexWhere((x) => x.id == memberId);
+      if (i != -1) {
+        final old = _members[i];
+        _members[i] = Member.fromMap({
+          ...old.toMap(),
+          'id': old.id,
+          'seat_no': seat,
+        });
+      }
+    } else {
+      await _c.from('members').update({'seat_no': seat}).eq('id', memberId);
+    }
   }
 
   // =====================================================================
@@ -873,12 +1549,24 @@ class Repo {
   // =====================================================================
   /// Members whose membership expires within [days] (includes already-expired),
   /// soonest first.
-  Future<List<Member>> expiringSoon({int days = 15}) async {
+  /// Calendar days from today until [m]'s plan ends (0 = today).
+  static int daysToExpiry(Member m) {
+    final n = DateTime.now();
+    final e = m.expiresAt!;
+    return DateTime(e.year, e.month, e.day)
+        .difference(DateTime(n.year, n.month, n.day))
+        .inDays;
+  }
+
+  /// Members whose plan ends today or within the next [days] days.
+  /// Already-expired, inactive and VIP members are left out.
+  Future<List<Member>> expiringSoon({int days = 3}) async {
     final all = await members();
-    final now = DateTime.now();
     final list = all.where((m) {
-      if (m.expiresAt == null) return false;
-      return m.expiresAt!.difference(now).inDays <= days;
+      if (m.expiresAt == null || m.isVip) return false;
+      if (m.status == MemberStatus.inactive) return false;
+      final d = daysToExpiry(m);
+      return d >= 0 && d <= days;
     }).toList()
       ..sort((a, b) => a.expiresAt!.compareTo(b.expiresAt!));
     return list;
@@ -906,15 +1594,46 @@ class Repo {
       attendance(),
       activeLoans(),
       returnedTransactions(),
+      payments(),
+      expenses().catchError((_) => <Expense>[]),
     ]);
     final mem = results[0] as List<Member>;
     final acts = results[1] as List<Transaction>;
     final att = results[2] as List<AttendanceEntry>;
     final loans = results[3] as List<Loan>;
     final returned = results[4] as List<Transaction>;
+    final pays = results[5] as List<Payment>;
+    final exps = results[6] as List<Expense>;
+    final now = DateTime.now();
+    bool isToday(DateTime d) =>
+        d.year == now.year && d.month == now.month && d.day == now.day;
+    bool isThisMonth(DateTime d) => d.year == now.year && d.month == now.month;
+    double paidWhere(bool Function(DateTime) f) => pays
+        .where((p) => p.status == PaymentStatus.paid && f(p.date))
+        .fold<double>(0, (s, p) => s + p.amount);
+    double spentWhere(bool Function(DateTime) f) => exps
+        .where((e) => f(e.spentOn))
+        .fold<double>(0, (s, e) => s + e.amount);
+    // Dues per member from the fee engine (fee rows + months used after the
+    // plan ran out).
+    final sums = await feeSummaries();
+    final pend = sums.values.where((f) => f.state == FeeState.pending);
+    final over = sums.values.where((f) => f.state == FeeState.overdue);
 
     return DashboardData(
-      liveMembers: att.where((a) => a.state == AttendanceState.present).length,
+      pendingFees: pend.fold<double>(0, (s, f) => s + f.dues),
+      pendingCount: pend.length,
+      overdueFees: over.fold<double>(0, (s, f) => s + f.dues),
+      overdueCount: over.length,
+      advanceFees:
+          sums.values.fold<double>(0, (s, f) => s + f.advance),
+      advanceCount:
+          sums.values.where((f) => f.state == FeeState.advance).length,
+      todayIncome: paidWhere(isToday),
+      todayExpense: spentWhere(isToday),
+      monthIncome: paidWhere(isThisMonth),
+      monthExpense: spentWhere(isThisMonth),
+      liveMembers: att.where((a) => a.isIn).length,
       totalMembers: mem.length,
       activeMemberships:
           mem.where((m) => m.status == MemberStatus.active).length,
@@ -971,7 +1690,25 @@ class DashboardData {
       booksReturned,
       overdueBooks;
   final List<Transaction> recent;
+  final double pendingFees, overdueFees;
+  final int pendingCount, overdueCount;
+  /// Daily profit = fees collected today − expenses spent today.
+  final double todayIncome, todayExpense, monthIncome, monthExpense;
+  final double advanceFees;
+  final int advanceCount;
+  double get todayProfit => todayIncome - todayExpense;
+  double get monthProfit => monthIncome - monthExpense;
   DashboardData({
+    this.advanceFees = 0,
+    this.advanceCount = 0,
+    this.todayIncome = 0,
+    this.todayExpense = 0,
+    this.monthIncome = 0,
+    this.monthExpense = 0,
+    this.pendingFees = 0,
+    this.overdueFees = 0,
+    this.pendingCount = 0,
+    this.overdueCount = 0,
     required this.liveMembers,
     required this.totalMembers,
     required this.activeMemberships,
@@ -1236,3 +1973,61 @@ List<Tax> _seedTaxes() => const [
       Tax(id: 't1', name: 'GST', percent: 18),
       Tax(id: 't2', name: 'Service Charge', percent: 5),
     ];
+
+// ---- fee engine types -------------------------------------------------
+enum FeeState { paid, pending, overdue, advance, inactive }
+
+extension FeeStateX on FeeState {
+  String get label => switch (this) {
+        FeeState.paid => 'Paid',
+        FeeState.pending => 'Pending',
+        FeeState.overdue => 'Overdue',
+        FeeState.advance => 'Advance',
+        FeeState.inactive => 'Left',
+      };
+  Color get color => switch (this) {
+        FeeState.paid => AppColors.success,
+        FeeState.pending => AppColors.warning,
+        FeeState.overdue => AppColors.danger,
+        FeeState.advance => AppColors.info,
+        FeeState.inactive => AppColors.inkSoft,
+      };
+  Color get bg => switch (this) {
+        FeeState.paid => AppColors.successBg,
+        FeeState.pending => AppColors.warningBg,
+        FeeState.overdue => AppColors.dangerBg,
+        FeeState.advance => AppColors.infoBg,
+        FeeState.inactive => AppColors.divider,
+      };
+  /// Pending Dues tab = anyone who owes money now.
+  bool get owes => this == FeeState.pending || this == FeeState.overdue;
+}
+
+class FeeSummary {
+  final FeeState state;
+  final double monthlyFee;
+
+  /// Money owed right now (fee rows + months used after the plan ended).
+  final double dues;
+  final double accrued;
+  final int monthsOwed;
+
+  /// Plan is paid up to here (including whole months bought by credit).
+  final DateTime? paidTill;
+
+  /// Paid ahead: whole months beyond the current one, and their value
+  /// (+ any credit smaller than a month).
+  final int monthsAhead;
+  final double advance;
+
+  const FeeSummary({
+    required this.state,
+    required this.monthlyFee,
+    this.dues = 0,
+    this.accrued = 0,
+    this.monthsOwed = 0,
+    this.paidTill,
+    this.monthsAhead = 0,
+    this.advance = 0,
+  });
+}

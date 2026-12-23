@@ -22,6 +22,7 @@ class AiAssistantScreen extends StatefulWidget {
 class _AiAssistantScreenState extends State<AiAssistantScreen> {
   final _controller = TextEditingController();
   final _scroll = ScrollController();
+  final _focus = FocusNode();
   final List<_Msg> _messages = [];
   bool _thinking = false;
   final _rupee =
@@ -45,12 +46,19 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
         'Ask me about members, collection, expiring memberships, dues, books, '
         'seats or expenses.',
         false));
+    // Keep the latest message visible when the keyboard opens.
+    _focus.addListener(() {
+      if (_focus.hasFocus) {
+        Future.delayed(const Duration(milliseconds: 300), _scrollDown);
+      }
+    });
   }
 
   @override
   void dispose() {
     _controller.dispose();
     _scroll.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -93,7 +101,8 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
 
     if (_has(q, ['expir', 'renew'])) {
       final list = await Repo.instance.expiringSoon(days: 7);
-      if (list.isEmpty) return 'Good news — no memberships expire within 7 days.';
+      if (list.isEmpty)
+        return 'Good news — no memberships expire within 7 days.';
       final names = list.take(5).map((m) {
         final d = m.expiresAt!.difference(DateTime.now()).inDays;
         return '• ${m.name} (${d < 0 ? 'expired' : 'in ${d}d'})';
@@ -109,7 +118,8 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
           : '${dues.length} member(s) have pending dues totalling ${_rupee.format(total)}.';
     }
 
-    if (_has(q, ['collection', 'revenue', 'earn', 'income', 'today', 'money'])) {
+    if (_has(
+        q, ['collection', 'revenue', 'earn', 'income', 'today', 'money'])) {
       final pays = await Repo.instance.payments();
       final paid = pays.where((p) => p.status == PaymentStatus.paid);
       final total = paid.fold<double>(0, (s, p) => s + p.amount);
@@ -137,11 +147,11 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
       final totalCopies = books.fold<int>(0, (s, b) => s + b.totalCopies);
       final issued =
           books.fold<int>(0, (s, b) => s + (b.totalCopies - b.availableCopies));
-      return '${books.length} titles, $totalCopies copies. Currently $issued issued.';
+      return '${books.length} titles, $totalCopies in stock. Currently $issued issued.';
     }
 
     if (_has(q, ['seat', 'occup'])) {
-      final total = SupabaseService.instance.library?.totalSeats ?? 0;
+      final total = SupabaseService.instance.library?.effectiveTotalSeats ?? 0;
       final shifts = await Repo.instance.shifts();
       final buf = StringBuffer('Total seats: $total.');
       for (final s in shifts) {
@@ -173,6 +183,9 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.scaffold,
+      // The Scaffold itself shrinks above the keyboard (adjustResize), so the
+      // input bar must NOT add viewInsets again — that double gap was the bug.
+      resizeToAvoidBottomInset: true,
       appBar: AppBar(
         titleSpacing: 0,
         title: Row(
@@ -235,15 +248,30 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
               ),
             ),
           ),
+          const SizedBox(height: 8),
           Container(
             padding: EdgeInsets.fromLTRB(
-                16, 10, 16, MediaQuery.of(context).viewInsets.bottom + 12),
-            color: AppColors.card,
+                16,
+                10,
+                16,
+                // Keyboard open → sit right on top of it; closed → clear the
+                // gesture bar.
+                (MediaQuery.of(context).viewInsets.bottom > 0
+                        ? 0
+                        : MediaQuery.of(context).padding.bottom) +
+                    10),
+            decoration: const BoxDecoration(
+              color: AppColors.card,
+              border: Border(top: BorderSide(color: AppColors.border)),
+            ),
             child: Row(
               children: [
                 Expanded(
                   child: TextField(
                     controller: _controller,
+                    focusNode: _focus,
+                    minLines: 1,
+                    maxLines: 4,
                     textInputAction: TextInputAction.send,
                     onSubmitted: _send,
                     decoration: const InputDecoration(
@@ -278,8 +306,8 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
       child: Container(
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.78),
+        constraints:
+            BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
         decoration: BoxDecoration(
           color: m.fromUser ? AppColors.primary : AppColors.card,
           borderRadius: BorderRadius.only(
@@ -320,8 +348,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                       width: 7,
                       height: 7,
                       decoration: BoxDecoration(
-                          color: AppColors.inkFaint,
-                          shape: BoxShape.circle),
+                          color: AppColors.inkFaint, shape: BoxShape.circle),
                     )),
           ),
         ),

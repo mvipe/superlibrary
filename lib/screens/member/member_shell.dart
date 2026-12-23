@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../data/member_repo.dart';
 import '../../services/member_auth_service.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/common.dart';
+import '../../widgets/library_logo.dart';
 import '../auth_gate.dart';
 import 'member_attendance_screen.dart';
 import 'member_home_screen.dart';
@@ -28,6 +30,9 @@ class _MemberShellState extends State<MemberShell> {
 
   final _auth = MemberAuthService.instance;
 
+  /// The library's name + logo for the app bar.
+  late Future<LibraryInfo> _info = MemberRepo.instance.libraryInfo();
+
   @override
   void initState() {
     super.initState();
@@ -47,7 +52,7 @@ class _MemberShellState extends State<MemberShell> {
 
   void _onMembershipChanged() {
     if (!mounted) return;
-    setState(() {});
+    setState(() => _info = MemberRepo.instance.libraryInfo());
     _revision.value++;
   }
 
@@ -118,6 +123,17 @@ class _MemberShellState extends State<MemberShell> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              FutureBuilder<LibraryInfo>(
+                future: _info,
+                builder: (context, snap) => Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: LibraryLogo(
+                      url: snap.data?.logoUrl,
+                      name: snap.data?.name ?? me?.libraryName ?? '',
+                      size: 38,
+                      circle: true),
+                ),
+              ),
               Flexible(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

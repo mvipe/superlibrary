@@ -16,15 +16,18 @@ class CollectionReportScreen extends StatefulWidget {
 
 class _CollectionReportScreenState extends State<CollectionReportScreen> {
   late Future<List<Payment>> _future;
-  int _period = 0;
+  int _period = 1; // Today
   DateTimeRange? _custom;
   static const _tabs = [
+    'All',
     'Today',
     'Yesterday',
     'Last 7 Days',
+    'This Month',
     'Last Month',
     'Custom'
   ];
+  static const _customTab = 6;
   final _rupee =
       NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
 
@@ -40,11 +43,16 @@ class _CollectionReportScreenState extends State<CollectionReportScreen> {
   bool _inPeriod(DateTime d) {
     final now = DateTime.now();
     return switch (_period) {
-      0 => _sameDay(d, now),
-      1 => _sameDay(d, now.subtract(const Duration(days: 1))),
-      2 => d.isAfter(now.subtract(const Duration(days: 7))),
-      3 => d.year == now.year && d.month == now.month - 1 ||
-          (now.month == 1 && d.year == now.year - 1 && d.month == 12),
+      0 => true,
+      1 => _sameDay(d, now),
+      2 => _sameDay(d, now.subtract(const Duration(days: 1))),
+      3 => !d.isBefore(DateTime(now.year, now.month, now.day)
+          .subtract(const Duration(days: 6))),
+      4 => d.year == now.year && d.month == now.month,
+      5 => () {
+          final lm = DateTime(now.year, now.month - 1, 1); // handles January
+          return d.year == lm.year && d.month == lm.month;
+        }(),
       _ => _custom == null
           ? true
           : !d.isBefore(DateTime(_custom!.start.year, _custom!.start.month,
@@ -55,7 +63,7 @@ class _CollectionReportScreenState extends State<CollectionReportScreen> {
   }
 
   Future<void> _onTab(int i) async {
-    if (i == 4) {
+    if (i == _customTab) {
       final range = await showDateRangePicker(
         context: context,
         firstDate: DateTime(2020),
@@ -65,7 +73,7 @@ class _CollectionReportScreenState extends State<CollectionReportScreen> {
       if (range != null) {
         setState(() {
         _custom = range;
-        _period = 4;
+        _period = _customTab;
       });
       }
     } else {
@@ -112,7 +120,20 @@ class _CollectionReportScreenState extends State<CollectionReportScreen> {
             children: [
               FilterTabs(
                   tabs: _tabs, selected: _period, onChanged: _onTab),
-              if (_period == 4 && _custom != null)
+              if (_period == 4 || _period == 5)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                      DateFormat('MMMM yyyy').format(_period == 4
+                          ? DateTime.now()
+                          : DateTime(DateTime.now().year,
+                              DateTime.now().month - 1, 1)),
+                      style: GoogleFonts.lexend(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.primary)),
+                ),
+              if (_period == _customTab && _custom != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
@@ -255,7 +276,7 @@ class _CollectionReportScreenState extends State<CollectionReportScreen> {
         padding: const EdgeInsets.all(12),
         child: Row(
           children: [
-            Avatar(name: p.memberName, radius: 20),
+            Avatar(name: p.memberName, url: p.photoUrl, radius: 20),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -265,7 +286,7 @@ class _CollectionReportScreenState extends State<CollectionReportScreen> {
                       style: GoogleFonts.lexend(
                           fontWeight: FontWeight.w700, fontSize: 14)),
                   const SizedBox(height: 2),
-                  Text('${p.typeLabel} • ${p.method} • ${DateFormat('d MMM').format(p.date)}',
+                  Text('${p.titleWithNote} • ${p.method} • ${DateFormat('d MMM').format(p.date)}',
                       style: GoogleFonts.lexend(
                           fontSize: 11.5, color: AppColors.inkSoft)),
                 ],

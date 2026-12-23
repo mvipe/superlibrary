@@ -8,9 +8,16 @@
 /// (a Supabase Edge Function) and never ship the key SECRET in the app — only
 /// the key ID below is safe on the client.
 class RazorpayConfig {
-  static const String keyId = 'rzp_test_SytU0WbPqoBdi0';
+  /// SuperLibrary's own key — used ONLY for the app subscription purchase.
+  /// Library fees use each owner's own key (Master → Payment Settings).
+  static const String keyId = 'rzp_live_R7tlFzlaUZksBD';
 
-  static bool get isConfigured => !keyId.contains('rzp_test_SytU0WbPqoBdi0');
+  /// BUG FIX: this used to be `!keyId.contains(keyId)`, which is always
+  /// false, so Razorpay never opened anywhere in the app.
+  static bool get isConfigured => isValidKey(keyId);
+
+  static bool isValidKey(String? k) =>
+      k != null && RegExp(r'^rzp_(live|test)_[A-Za-z0-9]{8,}$').hasMatch(k.trim());
 
   static const String companyName = 'SuperLibrary';
   static const String currency = 'INR';

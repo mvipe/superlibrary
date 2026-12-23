@@ -23,6 +23,12 @@ import '../reports/collection_report_screen.dart';
 import '../master/master_screen.dart';
 import '../shift/shift_screen.dart';
 import '../loans/loans_screen.dart';
+import '../notifications/notifications_screen.dart';
+import '../activity/recent_activity_screen.dart';
+import '../settings/library_profile_screen.dart';
+import '../../data/notifications_repo.dart';
+import '../../models/staff.dart';
+import '../../services/access_control.dart';
 
 class DashboardScreen extends StatefulWidget {
   final VoidCallback onMenu;
@@ -35,6 +41,7 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   late Future<DashboardData> _future;
   late Future<(List<Member>, Map<String, double>)> _expiring;
+  int _unread = 0;
 
   @override
   void initState() {
@@ -52,11 +59,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void _reloadAll() {
     _future = Repo.instance.dashboard();
     _expiring = _loadExpiring();
+    _loadBadge();
+  }
+
+  Future<void> _loadBadge() async {
+    try {
+      final list = await NotificationsRepo.instance.load();
+      if (!mounted) return;
+      setState(() => _unread = NotificationsRepo.instance.unreadCount(list));
+    } catch (_) {}
+  }
+
+  Future<void> _openNotifications() async {
+    await Navigator.push(context,
+        MaterialPageRoute(builder: (_) => const NotificationsScreen()));
+    if (mounted) _loadBadge();
   }
 
   Future<(List<Member>, Map<String, double>)> _loadExpiring() async {
     final r = await Future.wait([
-      Repo.instance.expiringSoon(days: 7),
+      Repo.instance.expiringSoon(days: 3),
       Repo.instance.duesByMember(),
     ]);
     return (r[0] as List<Member>, r[1] as Map<String, double>);
@@ -104,7 +126,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   const SizedBox(height: 18),
                   _heroCard(d),
                   const SizedBox(height: 14),
-                  _issuedRow(d),
+                  if (can(StaffModule.books)) ...[
+                    _issuedRow(d),
+                    const SizedBox(height: 12),
+                  ],
+                  if (can(StaffModule.payments)) ...[
+                    _profitCard(d),
+                    const SizedBox(height: 12),
+                    _feesRow(d),
+                  ],
                   const SizedBox(height: 22),
                   _expiringSection(context),
                   const SizedBox(height: 4),
@@ -113,10 +143,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   _quickAccess(context),
                   const SizedBox(height: 22),
                   _aiBanner(context),
-                  const SizedBox(height: 26),
-                  const SectionHeader(title: 'Recent Activities'),
-                  const SizedBox(height: 12),
-                  _recentActivities(d),
                 ],
               );
             },
@@ -174,8 +200,71 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
         ),
-        const SizedBox(width: 12),
-        const Icon(Icons.notifications_none_rounded, size: 26),
+        const SizedBox(width: 6),
+        IconButton(
+          tooltip: 'Notifications',
+          onPressed: _openNotifications,
+          icon: Badge(
+            isLabelVisible: _unread > 0,
+            backgroundColor: AppColors.danger,
+            label: Text(_unread > 9 ? '9+' : '$_unread',
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700)),
+            child: Icon(
+                _unread > 0
+                    ? Icons.notifications_active_rounded
+                    : Icons.notifications_none_rounded,
+                size: 26,
+                color: AppColors.ink),
+          ),
+        ),
+        PopupMenuButton<String>(
+          tooltip: 'More',
+          icon: const Icon(Icons.more_vert_rounded,
+              size: 24, color: AppColors.ink),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppColors.rMd)),
+          onSelected: (v) {
+            switch (v) {
+              case 'activity':
+                _push(const RecentActivityScreen());
+              case 'profile':
+                _push(const LibraryProfileScreen());
+              case 'reports':
+                _push(const ReportsScreen());
+              case 'branches':
+                _push(const BranchScreen());
+            }
+          },
+          itemBuilder: (_) => const [
+            PopupMenuItem(
+                value: 'activity',
+                child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.history_rounded),
+                    title: Text('Recent Activity'))),
+            PopupMenuItem(
+                value: 'profile',
+                child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.storefront_rounded),
+                    title: Text('Library Profile'))),
+            PopupMenuItem(
+                value: 'reports',
+                child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.insert_chart_outlined_rounded),
+                    title: Text('Reports'))),
+            PopupMenuItem(
+                value: 'branches',
+                child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.account_tree_rounded),
+                    title: Text('Branches'))),
+          ],
+        ),
       ],
     );
   }
@@ -192,7 +281,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   style: GoogleFonts.lexend(
                       fontSize: 14.5, color: AppColors.inkSoft)),
               const SizedBox(height: 4),
-              Text('${lib?.adminName ?? 'Admin'} (Admin)',
+              Text(
+                  AccessControl.instance.isStaff
+                      ? '${AccessControl.instance.staff!.name} (${AccessControl.instance.roleLabel})'
+                      : '${lib?.adminName ?? 'Admin'} (Admin)',
                   style: GoogleFonts.lexend(
                       fontSize: 24,
                       fontWeight: FontWeight.w800,
@@ -272,7 +364,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget _heroStat(IconData icon, String label, String value) {
     return Expanded(
       child: GestureDetector(
-        onTap: () => _push(const MembersScreen()),
+        onTap: () => _push(gate(StaffModule.members, const MembersScreen())),
         behavior: HitTestBehavior.opaque,
         child: Row(
         children: [
@@ -342,6 +434,175 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  final _rupee =
+      NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+
+  /// Profit, the SuperCoaching way: money actually collected (paid fees)
+  /// minus expenses entered — for today, and for this month so far.
+  Widget _profitCard(DashboardData? d) {
+    String money(double v) =>
+        '${v < 0 ? '−' : ''}${_rupee.format(v.abs())}';
+    Widget figure(String label, double v, Color c, {bool big = false}) =>
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.lexend(
+                      fontSize: 11, color: AppColors.inkSoft)),
+              const SizedBox(height: 3),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(money(v),
+                    style: GoogleFonts.lexend(
+                        fontSize: big ? 17 : 15,
+                        fontWeight: FontWeight.w800,
+                        color: c)),
+              ),
+            ],
+          ),
+        );
+    Widget divider() => Container(
+        width: 1,
+        height: 30,
+        margin: const EdgeInsets.symmetric(horizontal: 10),
+        color: AppColors.border);
+    final today = d?.todayProfit ?? 0;
+    final month = d?.monthProfit ?? 0;
+    Color pc(double v) => v >= 0 ? AppColors.success : AppColors.danger;
+    return PremiumCard(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      onTap: () => _push(const ReportsScreen()),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.today_rounded, size: 16, color: AppColors.primary),
+              const SizedBox(width: 6),
+              Text('Today',
+                  style: GoogleFonts.lexend(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.ink)),
+              const Spacer(),
+              Text(DateFormat('d MMM').format(DateTime.now()),
+                  style: GoogleFonts.lexend(
+                      fontSize: 11, color: AppColors.inkFaint)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(children: [
+            figure("Collection", d?.todayIncome ?? 0, AppColors.success),
+            divider(),
+            figure("Expense", d?.todayExpense ?? 0, AppColors.danger),
+            divider(),
+            figure('Net Profit', today, pc(today), big: true),
+          ]),
+          const SizedBox(height: 12),
+          const Divider(height: 1, color: AppColors.border),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Icon(Icons.calendar_month_rounded,
+                  size: 16, color: AppColors.primary),
+              const SizedBox(width: 6),
+              Text('This month',
+                  style: GoogleFonts.lexend(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.ink)),
+              const Spacer(),
+              Text('Tap for report',
+                  style: GoogleFonts.lexend(
+                      fontSize: 11, color: AppColors.inkFaint)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(children: [
+            figure('Collection', d?.monthIncome ?? 0, AppColors.success),
+            divider(),
+            figure('Expense', d?.monthExpense ?? 0, AppColors.danger),
+            divider(),
+            figure('Net Profit', month, pc(month), big: true),
+          ]),
+        ],
+      ),
+    );
+  }
+
+  /// Pending + Overdue fees, straight on the dashboard.
+  Widget _feesRow(DashboardData? d) {
+    return Row(
+      children: [
+        Expanded(
+          child: _feeCard(
+              Icons.schedule_rounded,
+              AppColors.warning,
+              AppColors.warningBg,
+              'Pending Fees',
+              _rupee.format(d?.pendingFees ?? 0),
+              '${d?.pendingCount ?? 0} member(s)',
+              () => _push(const MembersScreen(initialFee: 2))),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _feeCard(
+              Icons.warning_amber_rounded,
+              AppColors.danger,
+              AppColors.dangerBg,
+              'Overdue Fees',
+              _rupee.format(d?.overdueFees ?? 0),
+              '${d?.overdueCount ?? 0} member(s)',
+              () => _push(const MembersScreen(initialFee: 2))),
+        ),
+      ],
+    );
+  }
+
+  Widget _feeCard(IconData icon, Color color, Color bg, String label,
+      String value, String sub, VoidCallback onTap) {
+    return PremiumCard(
+      padding: const EdgeInsets.all(12),
+      onTap: onTap,
+      child: Row(
+        children: [
+          TintedIcon(icon: icon, color: color, bg: bg, box: 38, size: 19),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.lexend(
+                        fontSize: 11, color: AppColors.inkSoft)),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(value,
+                      style: GoogleFonts.lexend(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: color)),
+                ),
+                Text(sub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.lexend(
+                        fontSize: 10.5, color: AppColors.inkFaint)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _push(Widget screen) => Navigator.push(
       context, MaterialPageRoute(builder: (_) => screen));
 
@@ -373,30 +634,41 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _quickAccess(BuildContext context) {
     final items = <(IconData, Color, Color, String, Widget)>[
-      (Icons.person_add_alt_1_rounded, const Color(0xFF7C3AED),
-          AppColors.tintPurple, 'Members', const MembersScreen()),
-      (Icons.menu_book_rounded, AppColors.info, AppColors.tintBlue, 'Books',
-          const BooksScreen()),
-      (Icons.swap_horiz_rounded, AppColors.warning, AppColors.tintAmber,
-          'Issue / Return', const IssueReturnScreen()),
-      (Icons.currency_rupee_rounded, AppColors.success, AppColors.tintMint,
-          'Payments', const PaymentsScreen()),
-      (Icons.event_seat_rounded, const Color(0xFF0EA5A0), AppColors.tintMint,
-          'Seat', const SeatScreen()),
-      (Icons.calendar_month_rounded, const Color(0xFFEC4899),
-          AppColors.tintPink, 'Attendance', const AttendanceScreen()),
-      (Icons.timelapse_rounded, AppColors.danger, AppColors.dangerBg,
-          'Plan Expiry', const ExpiringScreen()),
-      (Icons.receipt_long_rounded, AppColors.success, AppColors.tintMint,
-          'Collection', const CollectionReportScreen()),
-      (Icons.account_balance_wallet_rounded, AppColors.warning,
-          AppColors.tintAmber, 'Expenses', const ExpensesScreen()),
-      (Icons.access_time_filled_rounded, const Color(0xFF0EA5A0),
-          AppColors.tintMint, 'Plans', const ShiftScreen()),
+      if (can(StaffModule.members))
+        (Icons.person_add_alt_1_rounded, const Color(0xFF7C3AED),
+            AppColors.tintPurple, 'Members', const MembersScreen()),
+      if (can(StaffModule.books))
+        (Icons.menu_book_rounded, AppColors.info, AppColors.tintBlue, 'Books',
+            const BooksScreen()),
+      if (can(StaffModule.issueReturn))
+        (Icons.swap_horiz_rounded, AppColors.warning, AppColors.tintAmber,
+            'Issue / Return', const IssueReturnScreen()),
+      if (can(StaffModule.payments))
+        (Icons.currency_rupee_rounded, AppColors.success, AppColors.tintMint,
+            'Payments', const PaymentsScreen()),
+      if (can(StaffModule.seats))
+        (Icons.event_seat_rounded, const Color(0xFF0EA5A0),
+            AppColors.tintMint, 'Seat', const SeatScreen()),
+      if (can(StaffModule.attendance))
+        (Icons.calendar_month_rounded, const Color(0xFFEC4899),
+            AppColors.tintPink, 'Attendance', const AttendanceScreen()),
+      if (can(StaffModule.members))
+        (Icons.timelapse_rounded, AppColors.danger, AppColors.dangerBg,
+            'Plan Expiry', const ExpiringScreen()),
+      if (can(StaffModule.payments))
+        (Icons.receipt_long_rounded, AppColors.success, AppColors.tintMint,
+            'Collection', const CollectionReportScreen()),
+      if (can(StaffModule.expenses))
+        (Icons.account_balance_wallet_rounded, AppColors.warning,
+            AppColors.tintAmber, 'Expenses', const ExpensesScreen()),
+      if (can(StaffModule.seats))
+        (Icons.access_time_filled_rounded, const Color(0xFF0EA5A0),
+            AppColors.tintMint, 'Plans', const ShiftScreen()),
       (Icons.dashboard_customize_rounded, const Color(0xFF7C3AED),
           AppColors.tintPurple, 'Master', const MasterScreen()),
-      (Icons.bar_chart_rounded, const Color(0xFF7C3AED), AppColors.tintPurple,
-          'Reports', const ReportsScreen()),
+      if (can(StaffModule.reports))
+        (Icons.bar_chart_rounded, const Color(0xFF7C3AED),
+            AppColors.tintPurple, 'Reports', const ReportsScreen()),
     ];
     return GridView.builder(
       shrinkWrap: true,
@@ -512,20 +784,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SectionHeader(
-                title: 'Memberships Expiring',
+                title: 'Expiring in 3 days',
                 actionLabel: 'View All',
                 onAction: () => Navigator.push(context,
                     MaterialPageRoute(builder: (_) => const ExpiringScreen()))),
             const SizedBox(height: 12),
             ...members.take(3).map((m) {
-              final d = m.expiresAt!.difference(DateTime.now()).inDays;
+              final d = Repo.daysToExpiry(m);
               final expired = d < 0;
               final due = dues[m.id] ?? 0;
               final label = expired
                   ? 'Expired ${-d}d ago'
                   : d == 0
                       ? 'Today'
-                      : 'in $d days';
+                      : d == 1
+                          ? 'Tomorrow'
+                          : 'in $d days';
               final color = expired
                   ? AppColors.danger
                   : (d <= 3 ? AppColors.warning : AppColors.info);
@@ -538,7 +812,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   padding: const EdgeInsets.all(12),
                   child: Row(
                     children: [
-                      Avatar(name: m.name, radius: 20),
+                      Avatar(name: m.name, url: m.photoUrl, radius: 20),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -575,74 +849,5 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _recentActivities(DashboardData? d) {
-    final acts = d?.recent ?? [];
-    if (acts.isEmpty) {
-      return const EmptyState(
-          icon: Icons.history_rounded,
-          title: 'No activity yet',
-          subtitle: 'Issue or return a book to see it here.');
-    }
-    return Column(
-      children: acts.map((t) {
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: PremiumCard(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Avatar(name: t.memberName, radius: 22),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(t.bookTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.lexend(
-                                    fontWeight: FontWeight.w700,
-                                    fontSize: 14.5,
-                                    color: AppColors.ink)),
-                          ),
-                          const SizedBox(width: 6),
-                          Icon(
-                              t.isReturn
-                                  ? Icons.south_west_rounded
-                                  : Icons.north_east_rounded,
-                              size: 14,
-                              color: t.isReturn
-                                  ? AppColors.success
-                                  : AppColors.info),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                          '${t.isReturn ? 'Returned by' : 'Issued to'} ${t.memberName}',
-                          style: GoogleFonts.lexend(
-                              fontSize: 12, color: AppColors.inkSoft)),
-                    ],
-                  ),
-                ),
-                Text(_timeAgo(t.time),
-                    style: GoogleFonts.lexend(
-                        fontSize: 11.5, color: AppColors.inkFaint)),
-              ],
-            ),
-          ),
-        );
-      }).toList(),
-    );
-  }
 
-  String _timeAgo(DateTime t) {
-    final diff = DateTime.now().difference(t);
-    if (diff.inMinutes < 1) return 'now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    return '${diff.inDays}d ago';
-  }
 }

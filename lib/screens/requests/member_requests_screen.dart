@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 
 import '../../data/extras_repo.dart';
+import '../../data/repo.dart';
 import '../../models/extras.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/common.dart';
@@ -36,6 +37,10 @@ class _MemberRequestsScreenState extends State<MemberRequestsScreen> {
   }
 
   Future<_RequestData> _load() async {
+    // warm the photo cache so each request shows the member's photo
+    try {
+      await Repo.instance.members();
+    } catch (_) {}
     final repo = ExtrasRepo.instance;
     return _RequestData(
       payments: await repo.paymentRequests(),
@@ -176,7 +181,7 @@ class _MemberRequestsScreenState extends State<MemberRequestsScreen> {
           children: [
             Row(
               children: [
-                Avatar(name: r.memberName, radius: 22),
+                Avatar(name: r.memberName, url: Repo.instance.photoOf(r.memberId), radius: 22),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
