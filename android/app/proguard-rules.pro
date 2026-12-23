@@ -1,4 +1,5 @@
-# Razorpay — keep SDK classes if you ever enable R8/minify in release.
+# Razorpay — required: Flutter release builds are shrunk with R8.
+-keepattributes *Annotation*
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
@@ -10,3 +11,6 @@
 -keepclasseswithmembers class * {
     public void onPayment*(...);
 }
+
+# SMS User Consent (OTP auto-read)
+-keep class com.google.android.gms.auth.api.phone.** { *; }

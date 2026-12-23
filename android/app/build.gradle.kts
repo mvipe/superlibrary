@@ -8,12 +8,13 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Release signing details live in android/app/key.properties (never commit it).
 val keystoreProperties = Properties()
 val keystorePropertiesFile = file("key.properties")
+val hasReleaseKey = keystorePropertiesFile.exists()
 
-
-if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+if (hasReleaseKey) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
 android {
@@ -38,20 +39,35 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            keyAlias = keystoreProperties["keyAlias"] as String
-            keyPassword = keystoreProperties["keyPassword"] as String
-            storeFile = file(keystoreProperties["storeFile"] as String)
-            storePassword = keystoreProperties["storePassword"] as String
+        if (hasReleaseKey) {
+            create("release") {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+            }
         }
     }
-
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            // Without key.properties the build falls back to the debug key: fine
+            // for testing, but the Play Store will not accept it.
+            signingConfig =
+                signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
+            // Keep Razorpay's classes in the shrunk release APK — without these
+            // rules the checkout can crash / never return in release builds.
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
+}
+
+dependencies {
+    // SMS User Consent API — OTP auto-read on the OTP screen (MainActivity.kt).
+    implementation("com.google.android.gms:play-services-auth-api-phone:18.1.0")
 }
 
 kotlin {
