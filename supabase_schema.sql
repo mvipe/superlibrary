@@ -117,7 +117,8 @@ create table if not exists attendance (
   member_name  text,
   marked_at    timestamptz default now(),
   state        text not null default 'present'
-               check (state in ('present','absent','pending'))
+               check (state in ('present','absent','leave','checked_out','pending')),
+  checked_out_at timestamptz
 );
 create index if not exists idx_att_library on attendance(library_id);
 
